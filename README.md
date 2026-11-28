@@ -1,0 +1,2 @@
+# ClipRush
+A video clipper 
