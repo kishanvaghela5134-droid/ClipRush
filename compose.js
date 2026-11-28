@@ -1,0 +1,167 @@
+// Time helpers and the single drawing routine shared by preview and export,
+// so what you see in the preview is what gets exported.
+
+export function parseTime(text) {
+  const s = String(text).trim().replace(',', '.');
+  if (!s) return null;
+  const parts = s.split(':');
+  if (parts.length > 3) return null;
+  for (let i = 0; i < parts.length; i++) {
+    const last = i === parts.length - 1;
+    if (!(last ? /^(\d+(\.\d*)?|\.\d+)$/ : /^\d+$/).test(parts[i])) return null;
+    if (i > 0 && Number(parts[i]) >= 60) return null;
+  }
+  return parts.reduce((total, p) => total * 60 + Number(p), 0);
+}
+
+export function formatTime(seconds, decimals = true) {
+  let ms = Math.max(0, Math.round(seconds * 1000));
+  if (!decimals) ms = Math.floor(ms / 1000) * 1000;
+  const h = Math.floor(ms / 3600000), m = Math.floor(ms / 60000) % 60, s = Math.floor(ms / 1000) % 60, f = ms % 1000;
+  const p = n => String(n).padStart(2, '0');
+  return `${p(h)}:${p(m)}:${p(s)}` + (f ? '.' + String(f).padStart(3, '0').replace(/0+$/, '') : '');
+}
+
+export const ASPECT = { '9:16': 9 / 16, '16:9': 16 / 9, '1:1': 1 };
+const FULL = { x: 0, y: 0, w: 1, h: 1 };
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const even = n => Math.max(2, Math.round(n / 2) * 2);
+
+export const defaultLook = () => ({
+  layout: 'full', framing: 'fill', zoom: 1, posX: 0.5, posY: 0.5,
+  gameRect: { ...FULL }, camRect: { x: 0.02, y: 0.62, w: 0.26, h: 0.35 },
+  camShare: 0.35, pip: { x: 0.76, y: 0.16, size: 0.4 },
+  captions: { on: false, items: [], size: 1, position: 'bottom' }
+});
+
+const pixels = (r, sw, sh) => ({ x: r.x * sw, y: r.y * sh, w: Math.max(2, r.w * sw), h: Math.max(2, r.h * sh) });
+
+export function panes(look, W, H, sw, sh) {
+  const whole = { x: 0, y: 0, w: W, h: H };
+  if (look.layout === 'split-game-top' || look.layout === 'split-cam-top') {
+    const camH = Math.round(H * look.camShare);
+    return look.layout === 'split-game-top'
+      ? { game: { x: 0, y: 0, w: W, h: H - camH }, cam: { x: 0, y: H - camH, w: W, h: camH } }
+      : { cam: { x: 0, y: 0, w: W, h: camH }, game: { x: 0, y: camH, w: W, h: H - camH } };
+  }
+  if (look.layout === 'pip') {
+    const c = pixels(look.camRect, sw, sh);
+    let w = W * look.pip.size, h = w * c.h / c.w;
+    const k = Math.min(1, (H * 0.9) / h); w *= k; h *= k;
+    return { game: whole, cam: { x: clamp(look.pip.x * W - w / 2, 0, W - w), y: clamp(look.pip.y * H - h / 2, 0, H - h), w, h } };
+  }
+  return { game: whole, cam: null };
+}
+
+// Where a source region lands inside a pane. Aspect ratio is always preserved.
+export function place(region, pane, fit, zoom = 1, posX = 0.5, posY = 0.5) {
+  const base = fit === 'fit' ? Math.min(pane.w / region.w, pane.h / region.h) : Math.max(pane.w / region.w, pane.h / region.h);
+  const scale = base * zoom, w = region.w * scale, h = region.h * scale;
+  return { x: pane.x + (pane.w - w) * posX, y: pane.y + (pane.h - h) * posY, w, h, scale };
+}
+
+export function outputSize(format, quality, look, sw, sh) {
+  const a = ASPECT[format];
+  if (quality !== 'original') {
+    const short = Number(quality);
+    return a < 1 ? { w: short, h: even(short / a) } : { w: even(short * a), h: short };
+  }
+  // "original": pick the size at which the main video is neither enlarged nor shrunk (before zoom)
+  const ref = 10000;
+  const { game } = panes(look, ref, ref / a, sw, sh);
+  const s = place(pixels(look.gameRect, sw, sh), game, look.framing).scale;
+  let w = ref / s, h = w / a;
+  const k = Math.min(1, 3840 / Math.max(w, h)); w *= k; h *= k;
+  const up = Math.max(1, 144 / Math.min(w, h));
+  return { w: even(w * up), h: even(h * up) };
+}
+
+export function upscaleFactor(look, size, sw, sh) {
+  const { game } = panes(look, size.w, size.h, sw, sh);
+  return place(pixels(look.gameRect, sw, sh), game, look.framing, look.zoom).scale;
+}
+
+function drawPane(ctx, source, region, pane, dest, radius = 0) {
+  ctx.save();
+  ctx.beginPath();
+  if (radius && ctx.roundRect) ctx.roundRect(pane.x, pane.y, pane.w, pane.h, radius);
+  else ctx.rect(pane.x, pane.y, pane.w, pane.h);
+  ctx.clip();
+  ctx.drawImage(source, region.x, region.y, region.w, region.h, dest.x, dest.y, dest.w, dest.h);
+  ctx.restore();
+}
+
+export function drawFrame(ctx, source, sw, sh, W, H, look, time) {
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, W, H);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  const p = panes(look, W, H, sw, sh);
+  const g = pixels(look.gameRect, sw, sh);
+  drawPane(ctx, source, g, p.game, place(g, p.game, look.framing, look.zoom, look.posX, look.posY));
+  if (p.cam) {
+    const c = pixels(look.camRect, sw, sh);
+    const pip = look.layout === 'pip';
+    const radius = pip ? Math.min(W, H) * 0.025 : 0;
+    drawPane(ctx, source, c, p.cam, place(c, p.cam, 'fill'), radius);
+    if (pip) {
+      ctx.strokeStyle = 'rgba(255,255,255,.85)';
+      ctx.lineWidth = Math.max(1, Math.min(W, H) * 0.004);
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(p.cam.x, p.cam.y, p.cam.w, p.cam.h, radius); else ctx.rect(p.cam.x, p.cam.y, p.cam.w, p.cam.h);
+      ctx.stroke();
+    }
+  }
+  if (look.captions.on) drawCaptions(ctx, W, H, look.captions, time);
+}
+
+function wrap(ctx, text, max) {
+  const lines = [];
+  for (const para of text.split('\n')) {
+    let line = '';
+    for (const word of para.split(/\s+/).filter(Boolean)) {
+      const next = line ? line + ' ' + word : word;
+      if (ctx.measureText(next).width <= max) { line = next; continue; }
+      if (line) lines.push(line);
+      line = word;
+      // break very long words on whole characters (keeps Hindi matras attached)
+      if (ctx.measureText(line).width > max) {
+        const chars = window.Intl?.Segmenter ? [...new Intl.Segmenter().segment(line)].map(s => s.segment) : [...line];
+        line = '';
+        for (const ch of chars) {
+          if (line && ctx.measureText(line + ch).width > max) { lines.push(line); line = ''; }
+          line += ch;
+        }
+      }
+    }
+    if (line) lines.push(line);
+  }
+  return lines;
+}
+
+function drawCaptions(ctx, W, H, cap, t) {
+  const active = cap.items.filter(c => c.text.trim() && t >= c.start - 0.001 && t < c.end - 0.001);
+  if (!active.length) return;
+  // Lay text out on a fixed 1080-wide grid and scale it, so the preview and
+  // every export size break the lines in the same places.
+  const k = Math.min(W, H) / 1080, vw = W / k, vh = H / k;
+  const size = Math.round(70 * cap.size);
+  ctx.save();
+  ctx.scale(k, k);
+  ctx.font = `700 ${size}px system-ui, Roboto, "Noto Sans", "Noto Sans Devanagari", sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = size * 0.2;
+  ctx.strokeStyle = '#000';
+  ctx.fillStyle = '#fff';
+  const lines = active.flatMap(c => wrap(ctx, c.text, vw * 0.86));
+  const lh = size * 1.35, block = lines.length * lh;
+  const top = cap.position === 'top' ? vh * 0.1 : cap.position === 'middle' ? (vh - block) / 2 : vh * 0.84 - block;
+  lines.forEach((line, i) => {
+    const y = top + lh * (i + 0.5);
+    ctx.strokeText(line, vw / 2, y);
+    ctx.fillText(line, vw / 2, y);
+  });
+  ctx.restore();
+}

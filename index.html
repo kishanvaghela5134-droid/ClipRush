@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0d0e11">
+<meta name="description" content="A simple, free video clipping tool built for creators. Videos are processed on your own phone.">
+<title>ClipRush</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header>
+  <img src="icon-192.png" alt="" width="30" height="30">
+  <h1>Clip<span>Rush</span></h1>
+  <button id="installBtn" class="small" hidden>Install app</button>
+</header>
+
+<main>
+<noscript><p class="msg error">ClipRush needs JavaScript.</p></noscript>
+<p id="bootError" class="msg error" hidden></p>
+
+<!-- CREATE -->
+<section id="view-create" class="view">
+  <fieldset id="sourceBox" class="card">
+    <h2>1. Add video</h2>
+    <label class="btn primary" for="fileInput">Upload video</label>
+    <input id="fileInput" type="file" accept="video/*,.mp4,.mov,.m4v,.webm,.mkv" class="vh">
+    <label class="lbl" for="linkInput">or paste a direct video file link</label>
+    <div class="row">
+      <input id="linkInput" type="url" inputmode="url" placeholder="https://…/video.mp4" autocomplete="off">
+      <button id="linkBtn" class="fixed">Load</button>
+    </div>
+    <p class="hint">YouTube and livestream links can't be clipped. Upload the video file instead.</p>
+    <div id="linkProgress" hidden>
+      <progress id="linkBar" max="1"></progress>
+      <div class="row between"><span id="linkText" class="hint"></span><button id="linkCancel" class="small">Cancel</button></div>
+    </div>
+    <p id="sourceMsg" class="msg" role="status" hidden></p>
+  </fieldset>
+
+  <div id="editor" hidden>
+    <fieldset id="controls">
+    <div class="card">
+      <p id="fileName" class="filename"></p>
+      <video id="player" controls playsinline preload="auto"></video>
+      <div class="timeline" aria-hidden="true"><i id="selBar"></i><b id="headBar"></b></div>
+      <div class="row between mono"><span>Now <strong id="curTime">00:00:00</strong></span><span>Total <span id="totTime">00:00:00</span></span></div>
+      <div class="row four">
+        <button data-seek="-10">−10s</button><button data-seek="-1">−1s</button><button data-seek="1">+1s</button><button data-seek="10">+10s</button>
+      </div>
+      <p id="engineNote" class="hint"></p>
+    </div>
+
+    <div class="card">
+      <h2>2. Choose the moment</h2>
+      <label class="lbl" for="startInput">Start time (HH:MM:SS, MM:SS or seconds)</label>
+      <input id="startInput" class="big mono" value="00:00:00" autocomplete="off" spellcheck="false">
+      <div class="row">
+        <button id="useCurrent" class="accent">Use Current Time</button>
+        <button id="goStart">Go to start</button>
+      </div>
+      <span class="lbl">Duration</span>
+      <div class="seg" id="durationSeg">
+        <button data-v="15">15s</button><button data-v="30">30s</button><button data-v="45">45s</button><button data-v="60">60s</button><button data-v="custom">Custom</button>
+      </div>
+      <div id="customBox" hidden>
+        <label class="lbl" for="customInput">Custom duration in seconds</label>
+        <input id="customInput" type="number" inputmode="decimal" min="1" max="600" step="any" value="20">
+      </div>
+      <dl class="summary mono">
+        <div><dt>Start</dt><dd id="sumStart">–</dd></div>
+        <div><dt>Duration</dt><dd id="sumDur">–</dd></div>
+        <div><dt>End</dt><dd id="sumEnd">–</dd></div>
+      </dl>
+      <p id="timeError" class="msg error" role="alert" hidden></p>
+      <button id="previewBtn">▶ Preview clip</button>
+    </div>
+
+    <div class="card">
+      <h2>3. Format</h2>
+      <div class="seg" id="formatSeg">
+        <button data-v="9:16">Vertical 9:16</button><button data-v="16:9">Horizontal 16:9</button><button data-v="1:1">Square 1:1</button>
+      </div>
+      <span class="lbl">Quality</span>
+      <div class="seg" id="qualitySeg">
+        <button data-v="720">720p</button><button data-v="1080">1080p</button><button data-v="original">Original</button>
+      </div>
+      <p id="sizeInfo" class="hint"></p>
+      <p id="upscaleWarn" class="msg warn" hidden></p>
+      <div class="stage"><canvas id="preview" aria-label="Output preview"></canvas></div>
+      <p class="hint center" id="dragHint">Drag on the preview to move the video.</p>
+    </div>
+
+    <details class="card" id="lookCard">
+      <summary>Crop, zoom &amp; facecam layout</summary>
+      <label class="lbl" for="layoutSel">Layout</label>
+      <select id="layoutSel">
+        <option value="full">Full gameplay</option>
+        <option value="split-game-top">Gameplay top, facecam bottom</option>
+        <option value="split-cam-top">Facecam top, gameplay bottom</option>
+        <option value="pip">Picture-in-picture</option>
+      </select>
+      <span class="lbl">Framing</span>
+      <div class="seg" id="framingSeg"><button data-v="fill">Fill frame</button><button data-v="fit">Fit entire video</button></div>
+      <label class="lbl" for="zoom">Zoom <output id="zoomOut"></output></label>
+      <div class="row">
+        <button class="fixed" id="zoomMinus" aria-label="Zoom out">−</button>
+        <input id="zoom" type="range" min="0.5" max="4" step="0.05" value="1">
+        <button class="fixed" id="zoomPlus" aria-label="Zoom in">+</button>
+      </div>
+      <label class="lbl" for="posX">Move left ↔ right</label>
+      <input id="posX" type="range" min="0" max="1" step="0.005" value="0.5">
+      <label class="lbl" for="posY">Move up ↕ down</label>
+      <input id="posY" type="range" min="0" max="1" step="0.005" value="0.5">
+      <div id="splitBox" hidden>
+        <label class="lbl" for="camShare">Facecam height <output id="camShareOut"></output></label>
+        <input id="camShare" type="range" min="0.2" max="0.65" step="0.01" value="0.35">
+      </div>
+      <div id="pipBox" hidden>
+        <label class="lbl" for="pipSize">Facecam size <output id="pipSizeOut"></output></label>
+        <input id="pipSize" type="range" min="0.15" max="0.8" step="0.01" value="0.4">
+        <p class="hint">Drag the facecam on the preview to move it.</p>
+      </div>
+      <div class="row">
+        <button id="cropGame">Crop video area</button>
+        <button id="cropCam" hidden>Select facecam area</button>
+      </div>
+      <div id="cropper" hidden>
+        <p id="cropTitle" class="lbl"></p>
+        <div class="cropwrap">
+          <canvas id="cropCanvas"></canvas>
+          <div id="cropRect"><span data-h="nw"></span><span data-h="ne"></span><span data-h="sw"></span><span data-h="se"></span></div>
+        </div>
+        <p class="hint">Drag the box to move it. Drag a corner to resize. Seek the video to see another frame.</p>
+        <div class="row"><button id="cropReset">Reset area</button><button id="cropDone" class="accent">Done</button></div>
+      </div>
+      <button id="lookReset" class="ghost">Reset crop &amp; layout</button>
+    </details>
+
+    <div class="card">
+      <label class="switch"><span>Add captions: <strong id="capState">OFF</strong></span><input id="capToggle" type="checkbox"><i></i></label>
+      <div id="capBox" hidden>
+        <p class="hint">Type captions yourself in Hindi, English or Hinglish. There is no automatic speech-to-text. Times are seconds counted from the start of the clip.</p>
+        <div id="capList"></div>
+        <button id="capAdd">+ Add caption line</button>
+        <label class="lbl" for="capPos">Position</label>
+        <select id="capPos"><option value="bottom">Bottom</option><option value="middle">Middle</option><option value="top">Top</option></select>
+        <label class="lbl" for="capSize">Text size</label>
+        <input id="capSize" type="range" min="0.6" max="1.8" step="0.05" value="1">
+      </div>
+    </div>
+    </fieldset>
+
+    <div class="card">
+      <button id="createBtn" class="primary">Create Clip</button>
+      <p id="createMsg" class="msg" role="status" hidden></p>
+      <button id="fallbackBtn" hidden>Try real-time mode instead</button>
+      <div id="progressBox" hidden>
+        <progress id="bar" max="1" value="0"></progress>
+        <div class="row between"><span id="progressText" class="hint"></span><button id="cancelBtn" class="small">Cancel</button></div>
+      </div>
+    </div>
+
+    <div id="result" class="card" hidden>
+      <h2>Your clip</h2>
+      <video id="resultVideo" controls playsinline></video>
+      <dl class="facts" id="facts"></dl>
+      <p id="dlNote" class="hint"></p>
+      <a id="dlBtn" class="btn primary">Download</a>
+      <div class="row"><button id="shareBtn" hidden>Share</button><button id="nextBtn">Clip the next part</button></div>
+    </div>
+  </div>
+</section>
+
+<!-- MY CLIPS -->
+<section id="view-clips" class="view" hidden>
+  <div class="card"><h2>My Clips</h2>
+    <p class="hint">The newest clips (up to 12, about 600 MB) are kept inside this browser. Android or Chrome can remove them, so download anything you want to keep.</p>
+    <p id="clipsMsg" class="msg" hidden></p>
+  </div>
+  <div id="clipList"></div>
+</section>
+
+<!-- SETTINGS -->
+<section id="view-settings" class="view" hidden>
+  <div class="card"><h2>Settings</h2>
+    <label class="lbl" for="setDuration">Default duration</label>
+    <select id="setDuration"><option value="15">15 seconds</option><option value="30">30 seconds</option><option value="45">45 seconds</option><option value="60">60 seconds</option></select>
+    <label class="lbl" for="setFormat">Default format</label>
+    <select id="setFormat"><option value="9:16">Vertical 9:16</option><option value="16:9">Horizontal 16:9</option><option value="1:1">Square 1:1</option></select>
+    <label class="lbl" for="setQuality">Default quality</label>
+    <select id="setQuality"><option value="720">720p</option><option value="1080">1080p Full HD</option><option value="original">Original</option></select>
+    <label class="switch"><span>Captions on by default</span><input id="setCaptions" type="checkbox"><i></i></label>
+    <p id="setMsg" class="hint">Changes save automatically and apply right away.</p>
+    <button id="clearBtn" class="danger">Clear local data</button>
+  </div>
+</section>
+
+<!-- ABOUT -->
+<section id="view-about" class="view" hidden>
+  <div class="card about">
+    <img src="icon-192.png" alt="" width="72" height="72">
+    <h2>ClipRush</h2>
+    <p>A simple, free video clipping tool built for creators. Select your moment, choose your duration, and create your clip.</p>
+    <p>Instagram: <a href="https://www.instagram.com/irushspidey/" target="_blank" rel="noopener">@irushspidey</a></p>
+    <p class="hint">No watermark. No AI. Your videos are processed on your phone and are not uploaded anywhere.</p>
+    <p class="hint">Only clip videos you own or have permission to use.</p>
+  </div>
+</section>
+</main>
+
+<nav>
+  <button data-view="create" aria-current="page">Create</button>
+  <button data-view="clips">My Clips</button>
+  <button data-view="settings">Settings</button>
+  <button data-view="about">About</button>
+</nav>
+<script>
+if (location.protocol === 'file:') {
+  var e = document.getElementById('bootError');
+  e.hidden = false;
+  e.textContent = 'ClipRush can\'t run from a downloaded file. Publish it to a website first (for example GitHub Pages) and open that https:// address.';
+}
+</script>
+<script type="module" src="app.js"></script>
+</body>
+</html>
