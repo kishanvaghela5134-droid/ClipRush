@@ -28,18 +28,33 @@
     <h2>1. Add video</h2>
     <label class="btn primary" for="fileInput">Upload video</label>
     <input id="fileInput" type="file" accept="video/*,.mp4,.mov,.m4v,.webm,.mkv" class="vh">
-    <label class="lbl" for="linkInput">or paste a direct video file link</label>
+    <label class="lbl" for="linkInput">or paste a video file link or YouTube link</label>
     <div class="row">
       <input id="linkInput" type="url" inputmode="url" placeholder="https://…/video.mp4" autocomplete="off">
       <button id="linkBtn" class="fixed">Load</button>
     </div>
-    <p class="hint">YouTube and livestream links can't be clipped. Upload the video file instead.</p>
+    <p class="hint">Direct video file links can be clipped. YouTube links can only be played to mark times; cutting needs the video file.</p>
     <div id="linkProgress" hidden>
       <progress id="linkBar" max="1"></progress>
       <div class="row between"><span id="linkText" class="hint"></span><button id="linkCancel" class="small">Cancel</button></div>
     </div>
     <p id="sourceMsg" class="msg" role="status" hidden></p>
   </fieldset>
+
+  <div id="yt" class="card" hidden>
+    <div class="row between"><h2>YouTube: mark your moments</h2><button id="ytClose" class="small">Close</button></div>
+    <p class="msg warn">ClipRush can't cut video straight from YouTube. Play it here, mark your start times, then upload the video file. Your marks will be waiting.</p>
+    <div id="ytFrame"></div>
+    <p id="ytMsg" class="msg" role="status" hidden></p>
+    <button id="ytMark" class="primary" disabled>Mark this start time</button>
+    <div id="ytMarks" class="chips"></div>
+    <h2>Get the video file</h2>
+    <p class="hint">Your own video: open it in YouTube Studio, go to Content, open the video's ⋮ menu and choose Download. If you can't find it, turn on Desktop site in Chrome's menu. YouTube provides MP4 at 720p or 360p, so your original recording gives better quality if you still have it.</p>
+    <p class="hint">YouTube doesn't let you download other people's videos here. Ask the creator for the file.</p>
+    <a id="ytStudio" class="btn" target="_blank" rel="noopener">Open in YouTube Studio</a>
+    <label id="ytUpload" class="btn accent" for="fileInput">Upload the video file</label>
+    <p class="hint">Marks match only if the file is the same, untrimmed video. Times marked while a stream is still live may not match the recording.</p>
+  </div>
 
   <div id="editor" hidden>
     <fieldset id="controls">
@@ -56,6 +71,11 @@
 
     <div class="card">
       <h2>2. Choose the moment</h2>
+      <div id="markBox" hidden>
+        <p id="markTitle" class="lbl"></p>
+        <div id="markList" class="chips"></div>
+        <button id="markClear" class="small ghost">Remove these marks</button>
+      </div>
       <label class="lbl" for="startInput">Start time (HH:MM:SS, MM:SS or seconds)</label>
       <input id="startInput" class="big mono" value="00:00:00" autocomplete="off" spellcheck="false">
       <div class="row">
@@ -76,6 +96,7 @@
         <div><dt>End</dt><dd id="sumEnd">–</dd></div>
       </dl>
       <p id="timeError" class="msg error" role="alert" hidden></p>
+      <p id="timeNote" class="msg ok" role="status" hidden></p>
       <button id="previewBtn">▶ Preview clip</button>
     </div>
 
@@ -155,6 +176,9 @@
     </fieldset>
 
     <div class="card">
+      <button id="editBtn" class="accent">✎ Quick Edit (trim, text, colour, zoom)</button>
+      <p id="editSummary" class="hint center"></p>
+      <button id="editClear" class="small ghost" hidden>Remove these edits</button>
       <button id="createBtn" class="primary">Create Clip</button>
       <p id="createMsg" class="msg" role="status" hidden></p>
       <button id="fallbackBtn" hidden>Try real-time mode instead</button>
@@ -170,6 +194,7 @@
       <dl class="facts" id="facts"></dl>
       <p id="dlNote" class="hint"></p>
       <a id="dlBtn" class="btn primary">Download</a>
+      <button id="editResultBtn" class="accent">✎ Quick Edit this clip</button>
       <div class="row"><button id="shareBtn" hidden>Share</button><button id="nextBtn">Clip the next part</button></div>
     </div>
   </div>
@@ -211,6 +236,63 @@
   </div>
 </section>
 </main>
+
+<!-- QUICK EDIT -->
+<div id="qe" role="dialog" aria-modal="true" aria-label="Quick Edit" hidden>
+  <div class="qe-head"><h2>Quick Edit</h2><button id="qeDone" class="small accent">Done</button></div>
+  <div id="qeStage" class="stage"></div>
+  <div class="qe-transport">
+    <button id="qePlay" class="small">▶ Play</button>
+    <span id="qeTime" class="hint mono"></span>
+  </div>
+  <div id="qeTrack">
+    <i id="qeSel"></i><b id="qeHead"></b>
+    <span id="qeStartH" role="slider" aria-label="Clip start" tabindex="0"></span>
+    <span id="qeEndH" role="slider" aria-label="Clip end" tabindex="0"></span>
+  </div>
+  <div class="row between mono hint"><span id="qeLo"></span><span id="qeRange"></span><span id="qeHi"></span></div>
+  <div class="seg" id="qeTabs">
+    <button data-v="trim" aria-pressed="true">Trim</button><button data-v="text">Text</button><button data-v="color">Colour</button><button data-v="zoom">Zoom</button>
+  </div>
+  <div class="qe-body">
+    <section data-tab="trim">
+      <p class="hint">Drag the two white handles, or fine-tune below. Tap the bar to jump to a moment.</p>
+      <div class="row nudge"><span>Start</span><button data-nudge="start" data-d="-0.1">−0.1s</button><button data-nudge="start" data-d="0.1">+0.1s</button><button id="qeSetStart">Set here</button></div>
+      <div class="row nudge"><span>End</span><button data-nudge="end" data-d="-0.1">−0.1s</button><button data-nudge="end" data-d="0.1">+0.1s</button><button id="qeSetEnd">Set here</button></div>
+      <label class="switch"><span>Mute clip sound</span><input id="qeMute" type="checkbox"><i></i></label>
+    </section>
+    <section data-tab="text" hidden>
+      <button id="qeAddText" class="accent">+ Add text</button>
+      <p class="hint">Drag the text on the preview to place it. Times are seconds from the clip start; leave "To" empty to keep it until the end.</p>
+      <div id="qeTexts"></div>
+    </section>
+    <section data-tab="color" hidden>
+      <p id="qeNoColor" class="msg warn" hidden>This browser can't change colours.</p>
+      <div class="seg" id="qePresets"><button data-v="1,1,1">Normal</button><button data-v="1.04,1.12,1.3">Vivid</button><button data-v="1.18,1.05,1.05">Bright</button><button data-v="1,1.1,0">B&amp;W</button></div>
+      <label class="lbl" for="qeBright">Brightness <output></output></label><input id="qeBright" data-c="brightness" type="range" min="0.5" max="1.5" step="0.01">
+      <label class="lbl" for="qeContrast">Contrast <output></output></label><input id="qeContrast" data-c="contrast" type="range" min="0.5" max="1.5" step="0.01">
+      <label class="lbl" for="qeSat">Saturation <output></output></label><input id="qeSat" data-c="saturation" type="range" min="0" max="2" step="0.01">
+      <p class="hint">Colour changes apply to the video, not to your text. They can make export slower.</p>
+    </section>
+    <section data-tab="zoom" hidden>
+      <p class="hint">Play, pause just before a reaction, then tap Zoom here. The zoom goes in and back out by itself.</p>
+      <span class="lbl">What to zoom</span>
+      <div class="seg" id="qeTarget"><button data-v="face">Facecam</button><button data-v="video">Whole video</button></div>
+      <span class="lbl">Strength</span>
+      <div class="seg" id="qeStrength"><button data-v="1.3">Small</button><button data-v="1.6">Medium</button><button data-v="2.1">Big</button></div>
+      <span class="lbl">How long</span>
+      <div class="seg" id="qeLength"><button data-v="1">1 sec</button><button data-v="1.5">1.5 sec</button><button data-v="3">3 sec</button></div>
+      <div id="qeFace">
+        <p id="qeFaceHint" class="hint"></p>
+        <button id="qeCam">Select facecam area</button>
+      </div>
+      <div id="qeCropSlot"></div>
+      <button id="qeZoom" class="primary">Zoom here</button>
+      <div id="qeZooms" class="chips"></div>
+    </section>
+  </div>
+  <button id="qeCreate" class="primary">Done &amp; Create Clip</button>
+</div>
 
 <nav>
   <button data-view="create" aria-current="page">Create</button>

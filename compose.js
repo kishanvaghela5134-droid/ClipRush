@@ -31,8 +31,31 @@ export const defaultLook = () => ({
   layout: 'full', framing: 'fill', zoom: 1, posX: 0.5, posY: 0.5,
   gameRect: { ...FULL }, camRect: { x: 0.02, y: 0.62, w: 0.26, h: 0.35 },
   camShare: 0.35, pip: { x: 0.76, y: 0.16, size: 0.4 },
-  captions: { on: false, items: [], size: 1, position: 'bottom' }
+  captions: { on: false, items: [], size: 1, position: 'bottom' },
+  // Quick Edit
+  color: { brightness: 1, contrast: 1, saturation: 1 },
+  texts: [],   // { text, start, end (null = clip end), x, y, size, color, box }
+  zooms: [],   // { at (seconds in the source video), len, strength, target: 'face' | 'video' }
+  mute: false
 });
+
+export function colorFilter(c) {
+  if (!c || (c.brightness === 1 && c.contrast === 1 && c.saturation === 1)) return 'none';
+  return `brightness(${c.brightness}) contrast(${c.contrast}) saturate(${c.saturation})`;
+}
+
+// How strongly a zoom moment applies at a source time: eases in and out.
+export function zoomAt(zooms, time, target) {
+  let factor = 1, active = false;
+  for (const z of zooms || []) {
+    if (z.target !== target || time < z.at - 1e-3 || time >= z.at + z.len) continue;
+    const ramp = Math.min(0.18, z.len / 3);
+    const k = clamp(Math.min((time - z.at) / ramp, (z.at + z.len - time) / ramp), 0, 1);
+    active = true;
+    factor = Math.max(factor, 1 + (z.strength - 1) * k * k * (3 - 2 * k));
+  }
+  return { factor, active };
+}
 
 const pixels = (r, sw, sh) => ({ x: r.x * sw, y: r.y * sh, w: Math.max(2, r.w * sw), h: Math.max(2, r.h * sh) });
 
@@ -81,8 +104,9 @@ export function upscaleFactor(look, size, sw, sh) {
   return place(pixels(look.gameRect, sw, sh), game, look.framing, look.zoom).scale;
 }
 
-function drawPane(ctx, source, region, pane, dest, radius = 0) {
+function drawPane(ctx, source, region, pane, dest, filter, radius = 0) {
   ctx.save();
+  if (filter !== 'none') ctx.filter = filter;
   ctx.beginPath();
   if (radius && ctx.roundRect) ctx.roundRect(pane.x, pane.y, pane.w, pane.h, radius);
   else ctx.rect(pane.x, pane.y, pane.w, pane.h);
@@ -91,19 +115,39 @@ function drawPane(ctx, source, region, pane, dest, radius = 0) {
   ctx.restore();
 }
 
-export function drawFrame(ctx, source, sw, sh, W, H, look, time) {
+// time: seconds from the clip start, or -1 when the frame is outside the clip.
+// start: where the clip begins in the source (zoom moments are stored in source time).
+export function drawFrame(ctx, source, sw, sh, W, H, look, time, { start = look.clipStart || 0, quality = 'high', hits } = {}) {
   ctx.fillStyle = '#000';
   ctx.fillRect(0, 0, W, H);
   ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
+  ctx.imageSmoothingQuality = quality;
+  const filter = colorFilter(look.color);
+  const inClip = time >= 0;
+  const face = inClip ? zoomAt(look.zooms, start + time, 'face') : { factor: 1, active: false };
+  const video = inClip ? zoomAt(look.zooms, start + time, 'video') : { factor: 1, active: false };
   const p = panes(look, W, H, sw, sh);
-  const g = pixels(look.gameRect, sw, sh);
-  drawPane(ctx, source, g, p.game, place(g, p.game, look.framing, look.zoom, look.posX, look.posY));
+  const c = pixels(look.camRect, sw, sh);
+  // facecam region, tightened around its centre while a face zoom is active
+  const cz = { w: c.w / face.factor, h: c.h / face.factor };
+  cz.x = c.x + (c.w - cz.w) / 2; cz.y = c.y + (c.h - cz.h) / 2;
+
+  if (!p.cam && face.active) {
+    // full-gameplay layout: cut to a facecam close-up that fills the frame
+    drawPane(ctx, source, cz, p.game, place(cz, p.game, 'fill'), filter);
+  } else {
+    const g = pixels(look.gameRect, sw, sh);
+    const d = place(g, p.game, look.framing, look.zoom, look.posX, look.posY);
+    if (video.factor > 1) {
+      const mx = p.game.x + p.game.w / 2, my = p.game.y + p.game.h / 2, z = video.factor;
+      Object.assign(d, { x: mx + (d.x - mx) * z, y: my + (d.y - my) * z, w: d.w * z, h: d.h * z });
+    }
+    drawPane(ctx, source, g, p.game, d, filter);
+  }
   if (p.cam) {
-    const c = pixels(look.camRect, sw, sh);
     const pip = look.layout === 'pip';
     const radius = pip ? Math.min(W, H) * 0.025 : 0;
-    drawPane(ctx, source, c, p.cam, place(c, p.cam, 'fill'), radius);
+    drawPane(ctx, source, cz, p.cam, place(cz, p.cam, 'fill'), filter, radius);
     if (pip) {
       ctx.strokeStyle = 'rgba(255,255,255,.85)';
       ctx.lineWidth = Math.max(1, Math.min(W, H) * 0.004);
@@ -113,6 +157,39 @@ export function drawFrame(ctx, source, sw, sh, W, H, look, time) {
     }
   }
   if (look.captions.on) drawCaptions(ctx, W, H, look.captions, time);
+  if (look.texts?.length) drawTexts(ctx, W, H, look.texts, time, hits);
+}
+
+// Free-positioned text from Quick Edit. "hits" collects boxes so the preview can drag them.
+function drawTexts(ctx, W, H, texts, t, hits) {
+  const k = Math.min(W, H) / 1080, vw = W / k, vh = H / k;
+  for (const item of texts) {
+    if (!item.text.trim() || t < item.start - 0.001 || (item.end != null && t >= item.end - 0.001)) continue;
+    const size = Math.round(90 * item.size), lh = size * 1.3;
+    ctx.save();
+    ctx.scale(k, k);
+    ctx.font = `800 ${size}px system-ui, Roboto, "Noto Sans", "Noto Sans Devanagari", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    const lines = wrap(ctx, item.text, vw * 0.9);
+    const width = Math.max(...lines.map(l => ctx.measureText(l).width)), height = lines.length * lh;
+    const x = item.x * vw, y = item.y * vh;
+    if (item.box) {
+      ctx.fillStyle = item.color === '#000000' ? 'rgba(255,255,255,.85)' : 'rgba(0,0,0,.7)';
+      ctx.fillRect(x - width / 2 - size * 0.3, y - height / 2 - size * 0.12, width + size * 0.6, height + size * 0.24);
+    }
+    ctx.lineWidth = size * 0.18;
+    ctx.strokeStyle = item.color === '#000000' ? '#fff' : '#000';
+    ctx.fillStyle = item.color;
+    lines.forEach((line, i) => {
+      const ly = y - height / 2 + lh * (i + 0.5);
+      if (!item.box) ctx.strokeText(line, x, ly);
+      ctx.fillText(line, x, ly);
+    });
+    ctx.restore();
+    hits?.push({ item, x: (x - width / 2) * k, y: (y - height / 2) * k, w: width * k, h: height * k });
+  }
 }
 
 function wrap(ctx, text, max) {
@@ -126,7 +203,7 @@ function wrap(ctx, text, max) {
       line = word;
       // break very long words on whole characters (keeps Hindi matras attached)
       if (ctx.measureText(line).width > max) {
-        const chars = window.Intl?.Segmenter ? [...new Intl.Segmenter().segment(line)].map(s => s.segment) : [...line];
+        const chars = globalThis.Intl?.Segmenter ? [...new Intl.Segmenter().segment(line)].map(s => s.segment) : [...line];
         line = '';
         for (const ch of chars) {
           if (line && ctx.measureText(line + ch).width > max) { lines.push(line); line = ''; }

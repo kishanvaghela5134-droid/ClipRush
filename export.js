@@ -172,7 +172,7 @@ export async function exportFast({ blob, info, start, duration, look, size, onPr
     if (!frames || !chunks.length || !description) throw new Error('No video frames were produced for this range.');
 
     let outAudio = null;
-    if (audio) {
+    if (audio && !look.mute) {
       const dur = i => audio.durs[i] / audio.timescale;
       let a = 0;
       while (a < audio.count && audio.pts(a) + dur(a) <= start) a++;
@@ -199,6 +199,37 @@ export async function exportFast({ blob, info, start, duration, look, size, onPr
     if (decoder.state !== 'closed') decoder.close();
     if (encoder.state !== 'closed') encoder.close();
   }
+}
+
+/* Runs the fast engine in a background worker so the screen stays responsive.
+   If a worker can't be started, it runs here instead. */
+export function exportInBackground(args) {
+  const { onProgress, signal, info, ...job } = args;
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(aborted());
+    let worker, ready = false, timer;
+    const end = () => { clearTimeout(timer); worker?.terminate(); signal?.removeEventListener('abort', cancel); };
+    const cancel = () => { end(); reject(aborted()); };
+    const here = () => { end(); exportFast(args).then(out => resolve({ ...out, background: false }), reject); };
+    const watch = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => { end(); reject(new Error('The video processor stopped responding.')); }, 90000);
+    };
+    try { worker = new Worker(new URL('./export-worker.js', import.meta.url), { type: 'module' }); } catch { return here(); }
+    signal?.addEventListener('abort', cancel);
+    timer = setTimeout(here, 10000);
+    worker.onerror = e => {
+      e.preventDefault();
+      if (!ready) return here();
+      end(); reject(new Error('The video processor crashed. Try a shorter clip or 720p.'));
+    };
+    worker.onmessage = ({ data }) => {
+      if (data.type === 'ready') { ready = true; watch(); worker.postMessage(job); }
+      else if (data.type === 'progress') { watch(); onProgress(data.value); }
+      else if (data.type === 'done') { end(); resolve({ ...data.out, background: true }); }
+      else { end(); const e = new Error(data.message); if (data.name === 'RangeError') e.name = data.name; reject(e); }
+    };
+  });
 }
 
 /* ---------------- real-time engine ---------------- */
@@ -239,12 +270,12 @@ export async function exportRealtime({ url, start, duration, look, size, onProgr
     if (Math.abs(video.currentTime - start) > 0.001) { const s = once(video, 'seeked'); video.currentTime = start; await s; }
     node = audioContext.createMediaElementSource(video);
     const dest = audioContext.createMediaStreamDestination();
-    node.connect(dest); // goes to the recording only, not the speaker
+    node.connect(dest); // goes to the recording only, not the speaker (playback needs it even when muted)
     await audioContext.resume();
     const draw = () => drawFrame(ctx, video, video.videoWidth, video.videoHeight, W, H, look, Math.max(0, video.currentTime - start));
     draw();
     stream = canvas.captureStream(30);
-    dest.stream.getAudioTracks().forEach(t => stream.addTrack(t));
+    if (!look.mute) dest.stream.getAudioTracks().forEach(t => stream.addTrack(t));
     recorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: videoBitrate(W, H), audioBitsPerSecond: AUDIO_ESTIMATE });
     const parts = [];
     recorder.ondataavailable = e => e.data.size && parts.push(e.data);
@@ -267,7 +298,12 @@ export async function exportRealtime({ url, start, duration, look, size, onProgr
         else if (performance.now() - moved > 15000) quit(new Error('Playback stalled during export.'));
         if (video.currentTime >= start + duration || video.ended) stop();
       }, 15);
-      const tick = () => { draw(); onProgress(Math.min(0.99, (video.currentTime - start) / duration)); raf = requestAnimationFrame(tick); };
+      let drawn = 0;
+      const tick = (now = performance.now()) => {
+        // the recording is 30 fps, so drawing more often only wastes phone power
+        if (now - drawn >= 31) { drawn = now; draw(); onProgress(Math.min(0.99, (video.currentTime - start) / duration)); }
+        raf = requestAnimationFrame(tick);
+      };
       document.addEventListener('visibilitychange', hidden);
       signal?.addEventListener('abort', cancel);
       if (signal?.aborted) return cancel();
@@ -284,7 +320,7 @@ export async function exportRealtime({ url, start, duration, look, size, onProgr
     let out = new Blob(parts, { type: mimeType.split(';')[0] });
     if (ext === 'webm') out = await addWebmDuration(out, recorded);
     onProgress(1);
-    return { blob: out, ext, duration: recorded / 1000, hasAudio: null, engine: 'realtime' };
+    return { blob: out, ext, duration: recorded / 1000, hasAudio: look.mute ? false : null, engine: 'realtime' };
   } finally {
     stream?.getTracks().forEach(t => t.stop());
     node?.disconnect();

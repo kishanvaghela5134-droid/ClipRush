@@ -1,5 +1,6 @@
-import { parseTime, formatTime, defaultLook, outputSize, upscaleFactor, drawFrame, panes, place } from './compose.js';
-import { analyze, exportFast, exportRealtime } from './export.js';
+import { parseTime, formatTime, defaultLook, outputSize, upscaleFactor, drawFrame, panes, place, colorFilter } from './compose.js';
+import { analyze, exportInBackground, exportRealtime } from './export.js';
+import { setupQuickEdit } from './edit.js';
 
 const $ = id => document.getElementById(id);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -19,6 +20,7 @@ const state = {
 state.look.captions.on = settings.captions;
 
 const player = $('player'), preview = $('preview');
+let quickEdit; // set up right away, below
 
 function say(el, text, kind = '') {
   el.hidden = !text;
@@ -27,12 +29,17 @@ function say(el, text, kind = '') {
 }
 const mb = n => n >= 1e6 ? (n / 1e6).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1e3)) + ' KB';
 
+quickEdit = setupQuickEdit({
+  state, player, preview, selection: () => selection(), refresh: () => refresh(), requestDraw: () => requestDraw(),
+  openCrop: key => openCrop(key), closeCrop: () => closeCrop(), create: () => createClip(false), maxSeconds: MAX_CLIP_SECONDS
+});
+
 /* ---------- navigation ---------- */
 document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
   document.querySelectorAll('nav button').forEach(x => x.toggleAttribute('aria-current', false));
   b.setAttribute('aria-current', 'page');
   document.querySelectorAll('.view').forEach(v => v.hidden = v.id !== 'view-' + b.dataset.view);
-  if (b.dataset.view !== 'create') player.pause();
+  if (b.dataset.view !== 'create') { player.pause(); ytPlayer?.pauseVideo?.(); }
   if (b.dataset.view === 'clips') showClips();
   window.scrollTo(0, 0);
 });
@@ -64,6 +71,8 @@ async function realDuration(video) {
 
 async function openVideo(blob, name) {
   if (state.busy) return;
+  quickEdit.close();
+  closeYouTube();
   const id = ++state.loadId;
   say($('sourceMsg'), 'Opening video…');
   $('editor').hidden = true;
@@ -112,8 +121,8 @@ async function openVideo(blob, name) {
 /* ---------- links ---------- */
 function linkProblem(url) {
   const host = url.hostname.replace(/^www\.|^m\./, '');
-  if (/(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com)$/.test(host))
-    return 'YouTube links can\'t be clipped here (regular videos, past streams and live streams). YouTube doesn\'t let web apps read its video files. For your own videos, download them from YouTube Studio, then use Upload video.';
+  if (isYouTube(url))
+    return 'This YouTube link doesn\'t point to one video. Paste the link of a single video, Short or stream.';
   if (/(^|\.)(twitch\.tv|kick\.com|instagram\.com|facebook\.com|fb\.watch|tiktok\.com|x\.com|twitter\.com|drive\.google\.com)$/.test(host))
     return 'This is a web page link, not a video file, so it can\'t be clipped. Save the video to your phone (if you have the right to), then use Upload video.';
   if (/\.(m3u8|mpd)$/i.test(url.pathname))
@@ -127,6 +136,12 @@ $('linkBtn').onclick = async () => {
   let url;
   try { url = new URL(text); } catch { return say($('sourceMsg'), 'Paste a full link that starts with https://', 'error'); }
   if (!/^https?:$/.test(url.protocol)) return say($('sourceMsg'), 'Only web links (https://) are supported.', 'error');
+  const video = youTubeId(url);
+  if (video) {
+    linkAbort?.abort();
+    say($('sourceMsg'), '');
+    return openYouTube(video, youTubeStart(url));
+  }
   const problem = linkProblem(url);
   if (problem) return say($('sourceMsg'), problem, 'warn');
   if (linkAbort) linkAbort.abort();
@@ -169,21 +184,150 @@ $('linkBtn').onclick = async () => {
 $('linkCancel').onclick = () => linkAbort?.abort();
 $('linkInput').onkeydown = e => { if (e.key === 'Enter' && !$('linkBtn').disabled) $('linkBtn').click(); };
 
+/* ---------- YouTube: play and mark times only (the video itself is never read) ---------- */
+const MARKS_KEY = 'cliprush.marks';
+let marks = loadMarks(), ytPlayer = null, ytApi = null, ytLoad = 0;
+
+function loadMarks() {
+  try {
+    const m = JSON.parse(localStorage.getItem(MARKS_KEY));
+    if (m && typeof m.videos === 'object') return m;
+  } catch { /* start empty */ }
+  return { current: null, videos: {} };
+}
+function saveMarks() {
+  try { localStorage.setItem(MARKS_KEY, JSON.stringify(marks)); return true; } catch { return false; }
+}
+function isYouTube(url) {
+  return /(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com)$/.test(url.hostname);
+}
+function youTubeId(url) {
+  if (!isYouTube(url)) return null;
+  const parts = url.pathname.split('/').filter(Boolean);
+  const id = url.hostname.endsWith('youtu.be') ? parts[0]
+    : url.searchParams.get('v') || (['shorts', 'live', 'embed'].includes(parts[0]) ? parts[1] : null);
+  return /^[\w-]{11}$/.test(id || '') ? id : null;
+}
+// "?t=932", "?t=15m32s", "?t=1h2m3s"
+function youTubeStart(url) {
+  const t = url.searchParams.get('t') || url.searchParams.get('start') || '';
+  const m = t.match(/^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$/);
+  return m ? (+m[1] || 0) * 3600 + (+m[2] || 0) * 60 + (+m[3] || 0) : 0;
+}
+function loadYouTubeApi() {
+  return ytApi ||= new Promise((resolve, reject) => {
+    if (window.YT?.Player) return resolve();
+    const script = document.createElement('script');
+    const fail = () => { clearTimeout(timer); script.remove(); ytApi = null; reject(new Error('load')); };
+    const timer = setTimeout(fail, 15000);
+    window.onYouTubeIframeAPIReady = () => { clearTimeout(timer); resolve(); };
+    script.src = 'https://www.youtube.com/iframe_api';
+    script.onerror = fail;
+    document.head.append(script);
+  });
+}
+function closeYouTube() {
+  ytLoad++;
+  try { ytPlayer?.destroy(); } catch { /* already gone */ }
+  ytPlayer = null;
+  $('ytFrame').replaceChildren();
+  $('yt').hidden = true;
+}
+async function openYouTube(id, startAt) {
+  closeYouTube();
+  const load = ytLoad;
+  marks.current = id;
+  marks.videos[id] ||= { title: '', times: [] };
+  // remember only the five most recently added videos
+  for (const old of Object.keys(marks.videos).filter(k => k !== id).slice(0, -4)) delete marks.videos[old];
+  saveMarks();
+  $('yt').hidden = false;
+  $('ytMark').disabled = true;
+  $('ytStudio').href = `https://studio.youtube.com/video/${id}/edit`;
+  say($('ytMsg'), 'Loading the YouTube player…');
+  refresh();
+  $('yt').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  try { await loadYouTubeApi(); } catch {
+    if (load === ytLoad) say($('ytMsg'), 'The YouTube player couldn\'t load. Check your internet connection (or content blocker) and tap Load again.', 'error');
+    return;
+  }
+  if (load !== ytLoad) return;
+  const slot = document.createElement('div');
+  $('ytFrame').replaceChildren(slot);
+  ytPlayer = new window.YT.Player(slot, {
+    videoId: id, width: '100%', height: '100%',
+    playerVars: { playsinline: 1, rel: 0, start: startAt, origin: location.origin },
+    events: {
+      onReady: () => {
+        if (load !== ytLoad) return;
+        say($('ytMsg'), '');
+        $('ytMark').disabled = false;
+      },
+      onError: e => {
+        if (load !== ytLoad) return;
+        $('ytMark').disabled = true;
+        say($('ytMsg'), e.data === 101 || e.data === 150
+          ? 'The owner doesn\'t allow this video to play outside YouTube. Note the time in YouTube, then type it in after uploading the file.'
+          : e.data === 100 ? 'This video is private, removed or doesn\'t exist.'
+          : `YouTube couldn't play this video here (error ${e.data}).`, 'error');
+      }
+    }
+  });
+}
+function markChip(time, onPick, onRemove, disabled) {
+  const chip = document.createElement('span'); chip.className = 'chip';
+  const pick = document.createElement('button'); pick.textContent = formatTime(time); pick.disabled = disabled;
+  pick.onclick = onPick; chip.append(pick);
+  if (onRemove) {
+    const del = document.createElement('button'); del.textContent = '✕';
+    del.setAttribute('aria-label', 'Remove mark ' + formatTime(time)); del.onclick = onRemove; chip.append(del);
+  }
+  return chip;
+}
+let paintedMarks = '';
+function paintMarks() {
+  const video = marks.videos[marks.current], times = video?.times || [];
+  const key = JSON.stringify([marks.current, video, state.duration, !!state.file]);
+  if (key === paintedMarks) return;
+  paintedMarks = key;
+  $('ytMarks').replaceChildren(...times.map(t => markChip(t,
+    () => ytPlayer?.seekTo?.(t, true),
+    () => { video.times = video.times.filter(x => x !== t); saveMarks(); paintMarks(); })));
+  $('markBox').hidden = !times.length;
+  if (!times.length) return;
+  $('markTitle').textContent = `Marked on YouTube: ${video.title || 'video ' + marks.current}. Tap a time to use it.`;
+  $('markList').replaceChildren(...times.map(t => markChip(t, () => {
+    $('startInput').value = formatTime(t); state.previewEnd = null; refresh(); jumpToStart();
+  }, null, !!state.file && t >= state.duration)));
+}
+$('ytMark').onclick = () => {
+  const video = marks.videos[marks.current], now = ytPlayer?.getCurrentTime?.();
+  if (!video || !Number.isFinite(now)) return;
+  const t = Math.floor(now * 10) / 10;
+  video.title = ytPlayer.getVideoData?.().title || video.title;
+  video.times = [...new Set([...video.times, t])].sort((a, b) => a - b);
+  say($('ytMsg'), saveMarks() ? `Marked ${formatTime(t)}.` : `Marked ${formatTime(t)}. This browser blocked saving, so keep ClipRush open.`, 'ok');
+  paintMarks();
+};
+$('ytClose').onclick = closeYouTube;
+$('markClear').onclick = () => { delete marks.videos[marks.current]; marks.current = null; saveMarks(); paintMarks(); };
+
 /* ---------- timing ---------- */
+// "duration" is what will really be exported; it is shortened when the video ends sooner.
 function selection() {
   const start = parseTime($('startInput').value);
-  const duration = state.durationChoice === 'custom' ? Number($('customInput').value) : Number(state.durationChoice);
+  const requested = state.durationChoice === 'custom' ? Number($('customInput').value) : Number(state.durationChoice);
   const total = state.duration;
-  let error = '';
+  let duration = requested, error = '', note = '';
   if (start === null) error = 'Enter the start time as HH:MM:SS, MM:SS or seconds (minutes and seconds must be below 60).';
-  else if (!Number.isFinite(duration) || duration < 1) error = 'Duration must be at least 1 second.';
-  else if (duration > MAX_CLIP_SECONDS) error = `The longest clip is ${MAX_CLIP_SECONDS} seconds.`;
-  else if (total && start >= total - 0.05) error = `The start is past the end of the video (${formatTime(total)}).`;
-  else if (total && start + duration > total + 0.05) {
-    const left = Math.floor((total - start) * 10) / 10;
-    error = `The clip would end after the video does (${formatTime(total)}). ${left >= 1 ? `Use ${left} seconds or less, or start earlier.` : 'Start earlier.'}`;
+  else if (!Number.isFinite(requested) || requested < 1) error = 'Duration must be at least 1 second.';
+  else if (requested > MAX_CLIP_SECONDS) error = `The longest clip is ${MAX_CLIP_SECONDS} seconds.`;
+  else if (total && start >= total - 0.1) error = `The start is past the end of the video (${formatTime(total)}).`;
+  else if (total && start + requested > total + 0.05) {
+    duration = total - start;
+    note = `The video ends at ${formatTime(total)}, so this clip will be ${+duration.toFixed(1)} sec (cut automatically to the end).`;
   }
-  return { start, duration, error };
+  return { start, duration, requested, error, note };
 }
 
 function setSeg(id, value) {
@@ -198,15 +342,19 @@ onSeg('qualitySeg', v => state.quality = v);
 onSeg('framingSeg', v => state.look.framing = v);
 
 function refresh() {
-  const { start, duration, error } = selection();
+  paintMarks();
+  const { start, duration, error, note } = selection();
   $('customBox').hidden = state.durationChoice !== 'custom';
   setSeg('durationSeg', state.durationChoice); setSeg('formatSeg', state.format);
   setSeg('qualitySeg', state.quality); setSeg('framingSeg', state.look.framing);
   const okStart = start !== null, okDur = Number.isFinite(duration) && duration > 0;
   $('sumStart').textContent = okStart ? formatTime(start) : '–';
-  $('sumDur').textContent = okDur ? `${+duration.toFixed(3)} sec` : '–';
+  $('sumDur').textContent = okDur ? `${+duration.toFixed(1)} sec` : '–';
   $('sumEnd').textContent = okStart && okDur ? formatTime(start + duration) : '–';
   say($('timeError'), state.file ? error : '', 'error');
+  say($('timeNote'), state.file ? note : '', 'ok');
+  $('editBtn').disabled = !!error || state.busy;
+  paintEditSummary();
   $('previewBtn').disabled = !!error;
   $('createBtn').disabled = !!error || !state.engine || state.busy;
   const bar = $('selBar');
@@ -252,37 +400,57 @@ $('previewBtn').onclick = async () => {
 };
 
 /* ---------- preview drawing ---------- */
-let drawQueued = false;
+// One redraw loop at most, 30 times a second, and only for what is on screen.
+const PREVIEW_PIXELS = 480, previewCtx = preview.getContext('2d', { alpha: false });
+let drawQueued = false, loop = 0, lastDraw = 0, previewVisible = true, textHits = [];
+if (window.IntersectionObserver) new IntersectionObserver(entries => {
+  previewVisible = entries[entries.length - 1].isIntersecting;
+  if (previewVisible) requestDraw();
+}).observe(preview);
+
 function requestDraw() {
-  if (!drawQueued) { drawQueued = true; requestAnimationFrame(draw); }
+  if (!drawQueued) { drawQueued = true; requestAnimationFrame(() => { drawQueued = false; draw(); }); }
 }
 function draw() {
-  drawQueued = false;
-  if (!player.videoWidth || $('editor').hidden) return;
+  if (state.busy || !player.videoWidth || $('editor').hidden) return;
   const sw = player.videoWidth, sh = player.videoHeight;
-  const size = outputSize(state.format, state.quality, state.look, sw, sh);
-  const k = 640 / Math.max(size.w, size.h);
-  const w = Math.round(size.w * k), h = Math.round(size.h * k);
-  if (preview.width !== w || preview.height !== h) { preview.width = w; preview.height = h; }
-  const { start, duration } = selection();
-  const t = player.currentTime - (start || 0);
-  drawFrame(preview.getContext('2d'), player, sw, sh, w, h, state.look, t >= 0 && t < duration ? t : -1);
+  if (previewVisible) {
+    const size = outputSize(state.format, state.quality, state.look, sw, sh);
+    const k = PREVIEW_PIXELS / Math.max(size.w, size.h);
+    const w = Math.round(size.w * k), h = Math.round(size.h * k);
+    if (preview.width !== w || preview.height !== h) { preview.width = w; preview.height = h; }
+    const { start, duration } = selection();
+    let t = player.currentTime - (start || 0);
+    t = t > -0.05 && t < duration ? Math.max(0, t) : -1;
+    textHits = [];
+    drawFrame(previewCtx, player, sw, sh, w, h, state.look, t, { start: start || 0, quality: 'low', hits: textHits });
+  }
   if (state.cropKey) {
-    const c = $('cropCanvas'), cw = Math.min(960, sw), ch = Math.round(cw * sh / sw);
+    const c = $('cropCanvas'), cw = Math.min(640, sw), ch = Math.round(cw * sh / sw);
     if (c.width !== cw || c.height !== ch) { c.width = cw; c.height = ch; }
     c.getContext('2d').drawImage(player, 0, 0, cw, ch);
   }
 }
-function tick() {
+function updateClock() {
   $('curTime').textContent = formatTime(Math.floor(player.currentTime * 10) / 10);
   $('headBar').style.left = (state.duration ? player.currentTime / state.duration * 100 : 0) + '%';
+  quickEdit.tick();
+}
+function stopAtPreviewEnd() {
   if (state.previewEnd !== null && !player.seeking && player.currentTime >= state.previewEnd - 0.02) {
     const end = state.previewEnd; state.previewEnd = null; player.pause(); player.currentTime = Math.min(end, state.duration);
   }
-  draw();
-  if (!player.paused && !player.ended) requestAnimationFrame(tick);
 }
-['play', 'seeked', 'timeupdate', 'loadeddata', 'pause'].forEach(ev => player.addEventListener(ev, () => requestAnimationFrame(tick)));
+function playing(now) {
+  stopAtPreviewEnd();
+  if (now - lastDraw >= 31) { lastDraw = now; updateClock(); draw(); }
+  loop = player.paused || player.ended ? 0 : requestAnimationFrame(playing);
+}
+player.addEventListener('play', () => { if (!loop) loop = requestAnimationFrame(playing); quickEdit.tick(); });
+['seeked', 'timeupdate', 'loadeddata', 'pause', 'ended'].forEach(ev => player.addEventListener(ev, () => {
+  stopAtPreviewEnd();
+  if (!loop || player.paused) { updateClock(); requestDraw(); }
+}));
 
 /* ---------- crop, zoom, layout ---------- */
 function syncLook() {
@@ -312,7 +480,11 @@ slider('pipSize', v => state.look.pip.size = v);
 const zoomBy = d => { state.look.zoom = clamp(Math.round((state.look.zoom + d) * 20) / 20, 0.5, 4); syncLook(); refresh(); };
 $('zoomMinus').onclick = () => zoomBy(-0.1);
 $('zoomPlus').onclick = () => zoomBy(0.1);
-$('lookReset').onclick = () => { const c = state.look.captions; state.look = defaultLook(); state.look.captions = c; closeCrop(); syncLook(); refresh(); };
+$('lookReset').onclick = () => {
+  const { captions, color, texts, zooms, mute } = state.look;
+  state.look = Object.assign(defaultLook(), { captions, color, texts, zooms, mute });
+  closeCrop(); syncLook(); refresh();
+};
 
 // drag on the output preview
 let drag = null;
@@ -324,6 +496,11 @@ preview.addEventListener('pointerdown', e => {
   const p = panes(l, preview.width, preview.height, sw, sh);
   const onCam = l.layout === 'pip' && x >= p.cam.x && x <= p.cam.x + p.cam.w && y >= p.cam.y && y <= p.cam.y + p.cam.h;
   drag = { x: e.clientX, y: e.clientY, k: preview.width / r.width };
+  const hit = quickEdit.isOpen() && [...textHits].reverse().find(b => x >= b.x - 8 && x <= b.x + b.w + 8 && y >= b.y - 8 && y <= b.y + b.h + 8);
+  if (hit) {
+    Object.assign(drag, { text: hit.item, tx: hit.item.x, ty: hit.item.y });
+    return preview.setPointerCapture(e.pointerId);
+  }
   if (onCam) Object.assign(drag, { cam: true, cx: (p.cam.x + p.cam.w / 2) / preview.width, cy: (p.cam.y + p.cam.h / 2) / preview.height });
   else {
     const d = place({ w: l.gameRect.w * sw, h: l.gameRect.h * sh }, p.game, l.framing, l.zoom);
@@ -334,7 +511,10 @@ preview.addEventListener('pointerdown', e => {
 preview.addEventListener('pointermove', e => {
   if (!drag) return;
   const dx = (e.clientX - drag.x) * drag.k, dy = (e.clientY - drag.y) * drag.k, l = state.look;
-  if (drag.cam) {
+  if (drag.text) {
+    drag.text.x = clamp(drag.tx + dx / preview.width, 0.05, 0.95);
+    drag.text.y = clamp(drag.ty + dy / preview.height, 0.05, 0.95);
+  } else if (drag.cam) {
     l.pip.x = clamp(drag.cx + dx / preview.width, 0, 1);
     l.pip.y = clamp(drag.cy + dy / preview.height, 0, 1);
   } else {
@@ -348,6 +528,7 @@ preview.addEventListener('pointermove', e => {
 // region selector
 function openCrop(key) {
   state.cropKey = key;
+  quickEdit.placeCropper();
   $('cropper').hidden = false;
   $('cropTitle').textContent = key === 'camRect' ? 'Selecting: FACECAM area' : 'Selecting: main VIDEO / gameplay area';
   player.pause(); paintCrop(); requestDraw();
@@ -440,9 +621,10 @@ function probe(blob) {
 }
 
 async function createClip(forceRealtime = false) {
-  const { start, duration, error } = selection();
+  const { start, duration, requested, error } = selection();
   if (state.busy || error || !state.engine) return refresh();
   const look = structuredClone(state.look);
+  look.clipStart = start;
   if (look.captions.on) {
     const written = look.captions.items.filter(c => c.text.trim());
     if (!written.length) return say($('createMsg'), 'Captions are ON but empty. Type a caption or turn captions OFF.', 'error');
@@ -456,6 +638,7 @@ async function createClip(forceRealtime = false) {
   const size = outputSize(state.format, state.quality, look, player.videoWidth, player.videoHeight);
   const format = state.format;
   player.pause(); closeCrop(); state.previewEnd = null;
+  document.querySelectorAll('video').forEach(v => v.pause()); ytPlayer?.pauseVideo?.();
   state.abort = new AbortController();
   say($('createMsg'), ''); $('fallbackBtn').hidden = true; $('result').hidden = true;
   $('bar').value = 0; $('progressText').textContent = 'Starting…';
@@ -470,7 +653,7 @@ async function createClip(forceRealtime = false) {
   try {
     const args = { start, duration, look, size, onProgress, signal: state.abort.signal };
     const out = mode === 'fast'
-      ? await exportFast({ ...args, blob: state.file, info: state.engine.info })
+      ? await exportInBackground({ ...args, blob: state.file, info: state.engine.info })
       : await exportRealtime({ ...args, url: state.url, audioContext });
     $('progressText').textContent = 'Checking the finished file…';
     const check = await probe(out.blob);
@@ -481,7 +664,7 @@ async function createClip(forceRealtime = false) {
     const clip = {
       id: Date.now(), name: `ClipRush_${stamp}_${+duration.toFixed(1)}s.${out.ext}`, blob: out.blob,
       duration: length, format, w: check.w, h: check.h, size: out.blob.size, created: Date.now(),
-      start, requested: duration, hasAudio: out.hasAudio
+      start, requested, hasAudio: out.hasAudio, muted: look.mute
     };
     showResult(clip, (performance.now() - began) / 1000);
     triggerDownload();
@@ -520,7 +703,7 @@ function showResult(clip, seconds) {
     ['Duration', `${clip.duration.toFixed(2)} sec`],
     ['File size', mb(clip.size)]
   ];
-  if (clip.hasAudio !== null) rows.push(['Audio', clip.hasAudio ? 'Included' : 'None in this part of the source']);
+  if (clip.hasAudio !== null) rows.push(['Audio', clip.hasAudio ? 'Included' : clip.muted ? 'Muted in Quick Edit' : 'None in this part of the source']);
   rows.push(['Made in', `${seconds.toFixed(1)} sec`]);
   $('facts').replaceChildren(...rows.flatMap(([k, v]) => {
     const dt = document.createElement('dt'), dd = document.createElement('dd');
@@ -623,7 +806,8 @@ $('clearBtn').onclick = async () => {
   if (state.busy || !confirm('Delete all saved clips and settings from this browser?')) return;
   let ok = true;
   try { await tx('readwrite', s => s.clear()); } catch { ok = false; }
-  try { localStorage.removeItem('cliprush.settings'); } catch { ok = false; }
+  try { localStorage.removeItem('cliprush.settings'); localStorage.removeItem(MARKS_KEY); } catch { ok = false; }
+  closeYouTube(); marks = { current: null, videos: {} };
   settings = { ...DEFAULTS };
   state.durationChoice = settings.duration; state.format = settings.format; state.quality = settings.quality;
   state.look.captions = defaultLook().captions;
@@ -637,5 +821,34 @@ window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); instal
 $('installBtn').onclick = async () => { if (!installEvent) return; installEvent.prompt(); await installEvent.userChoice; installEvent = null; $('installBtn').hidden = true; };
 window.addEventListener('appinstalled', () => $('installBtn').hidden = true);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+
+/* ---------- Quick Edit ---------- */
+function editSummary() {
+  const l = state.look, { start, duration } = selection(), parts = [];
+  const texts = l.texts.filter(t => t.text.trim()).length;
+  const zooms = l.zooms.filter(z => z.at + z.len > start && z.at < start + duration).length;
+  if (texts) parts.push(texts === 1 ? '1 text' : texts + ' texts');
+  if (colorFilter(l.color) !== 'none') parts.push('colour');
+  if (zooms) parts.push(zooms === 1 ? '1 zoom' : zooms + ' zooms');
+  if (l.mute) parts.push('muted');
+  return parts.join(', ');
+}
+function paintEditSummary() {
+  const text = editSummary(), l = state.look;
+  $('editSummary').textContent = text ? 'This clip includes: ' + text + '.' : '';
+  $('editClear').hidden = !(l.texts.length || l.zooms.length || l.mute || colorFilter(l.color) !== 'none');
+}
+$('editClear').onclick = () => {
+  const { color, texts, zooms, mute } = defaultLook();
+  Object.assign(state.look, { color, texts, zooms, mute }); refresh();
+};
+$('editBtn').onclick = () => quickEdit.open();
+$('editResultBtn').onclick = () => {
+  const c = state.result; if (!c) return;
+  $('startInput').value = formatTime(c.start);
+  if ([15, 30, 45, 60].includes(c.requested)) state.durationChoice = String(c.requested);
+  else { state.durationChoice = 'custom'; $('customInput').value = +c.requested.toFixed(2); }
+  refresh(); quickEdit.open();
+};
 
 paintSettings(); renderCaptions(); syncLook(); refresh();
