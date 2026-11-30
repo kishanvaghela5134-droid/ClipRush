@@ -1,4 +1,4 @@
-import { parseTime, formatTime, defaultLook, outputSize, upscaleFactor, drawFrame, panes, place, colorFilter } from './compose.js';
+import { parseTime, formatTime, defaultLook, outputSize, upscaleFactor, drawFrame, panes, place, colorFilter, keptRanges, totalLength } from './compose.js';
 import { analyze, exportInBackground, exportRealtime } from './export.js';
 import { setupQuickEdit } from './edit.js';
 
@@ -343,13 +343,18 @@ onSeg('framingSeg', v => state.look.framing = v);
 
 function refresh() {
   paintMarks();
-  const { start, duration, error, note } = selection();
+  const { start, duration, error, note: endNote } = selection();
+  let note = endNote, length = duration;
+  if (!error) {
+    length = totalLength(keptRanges(start, duration, state.look.cuts));
+    if (duration - length > 0.05) note = (note ? note + ' ' : '') + `Split removes ${(duration - length).toFixed(1)} sec, so the finished clip will be ${+length.toFixed(1)} sec.`;
+  }
   $('customBox').hidden = state.durationChoice !== 'custom';
   setSeg('durationSeg', state.durationChoice); setSeg('formatSeg', state.format);
   setSeg('qualitySeg', state.quality); setSeg('framingSeg', state.look.framing);
   const okStart = start !== null, okDur = Number.isFinite(duration) && duration > 0;
   $('sumStart').textContent = okStart ? formatTime(start) : '–';
-  $('sumDur').textContent = okDur ? `${+duration.toFixed(1)} sec` : '–';
+  $('sumDur').textContent = okDur ? `${+length.toFixed(1)} sec` : '–';
   $('sumEnd').textContent = okStart && okDur ? formatTime(start + duration) : '–';
   say($('timeError'), state.file ? error : '', 'error');
   say($('timeNote'), state.file ? note : '', 'ok');
@@ -369,6 +374,7 @@ function refresh() {
     const up = upscaleFactor(state.look, size, sw, sh);
     say($('upscaleWarn'), up > 1.02 ? `The selected video area will be enlarged about ${up.toFixed(1)}×. Upscaling adds pixels but cannot restore detail that isn't in your source.` : '', 'warn');
   }
+  paintPosition();
   requestDraw();
 }
 
@@ -437,9 +443,19 @@ function updateClock() {
   quickEdit.tick();
 }
 function stopAtPreviewEnd() {
-  if (state.previewEnd !== null && !player.seeking && player.currentTime >= state.previewEnd - 0.02) {
-    const end = state.previewEnd; state.previewEnd = null; player.pause(); player.currentTime = Math.min(end, state.duration);
-  }
+  if (state.previewEnd === null || player.seeking) return;
+  let end = state.previewEnd;
+  const t = player.currentTime;
+  // while previewing the clip, jump over parts removed with Split
+  const cut = !player.paused && state.look.cuts.find(([a, b]) => t >= a - 0.02 && t < b - 0.03);
+  if (cut) {
+    // removed parts can sit back to back
+    let to = cut[1];
+    for (let next; (next = state.look.cuts.find(([a, b]) => to >= a - 0.02 && to < b - 0.03));) to = next[1];
+    if (to < end - 0.05) { player.currentTime = to; return; }
+    end = cut[0];
+  } else if (t < end - 0.02) return;
+  state.previewEnd = null; player.pause(); player.currentTime = Math.min(end, state.duration);
 }
 function playing(now) {
   stopAtPreviewEnd();
@@ -464,6 +480,25 @@ function syncLook() {
   $('splitBox').hidden = !split; $('pipBox').hidden = l.layout !== 'pip'; $('cropCam').hidden = !cam;
   $('dragHint').textContent = l.layout === 'pip' ? 'Drag the facecam or the video on the preview to move it.' : 'Drag on the preview to move the video.';
   setSeg('framingSeg', l.framing);
+  paintPosition();
+}
+// Percentages for the position sliders. A direction with no spare room can't be moved.
+function paintPosition() {
+  if (!player.videoWidth) return;
+  const l = state.look, sw = player.videoWidth, sh = player.videoHeight;
+  const size = outputSize(state.format, state.quality, l, sw, sh);
+  const { game } = panes(l, size.w, size.h, sw, sh);
+  const video = place({ w: l.gameRect.w * sw, h: l.gameRect.h * sh }, game, l.framing, l.zoom);
+  const stuck = [];
+  for (const [key, spare, words] of [['posX', game.w - video.w, 'left or right'], ['posY', game.h - video.h, 'up or down']]) {
+    const free = Math.abs(spare) > Math.max(game.w, game.h) * 0.004;
+    if (!free) stuck.push(words);
+    $(key).disabled = !free;
+    document.querySelectorAll(`[data-pos="${key}"]`).forEach(b => b.disabled = !free);
+    $(key).value = l[key];
+    $(key + 'Out').textContent = free ? Math.round(l[key] * 100) + '%' : '(no room)';
+  }
+  say($('posHint'), stuck.length ? `The video already fits exactly, so it can't move ${stuck.join(' or ')}. Make the video size bigger than 100% (or smaller) to move it.` : '', 'warn');
 }
 $('layoutSel').onchange = e => {
   state.look.layout = e.target.value;
@@ -475,14 +510,20 @@ const slider = (id, fn) => $(id).addEventListener('input', e => { fn(Number(e.ta
 slider('zoom', v => state.look.zoom = v);
 slider('posX', v => state.look.posX = v);
 slider('posY', v => state.look.posY = v);
+document.querySelectorAll('[data-pos]').forEach(b => b.onclick = () => {
+  const key = b.dataset.pos;
+  state.look[key] = clamp(Math.round(state.look[key] * 100 + Number(b.dataset.d) * 100) / 100, 0, 1);
+  syncLook(); refresh();
+});
+$('posCentre').onclick = () => { state.look.posX = state.look.posY = 0.5; syncLook(); refresh(); };
 slider('camShare', v => state.look.camShare = v);
 slider('pipSize', v => state.look.pip.size = v);
 const zoomBy = d => { state.look.zoom = clamp(Math.round((state.look.zoom + d) * 20) / 20, 0.5, 4); syncLook(); refresh(); };
 $('zoomMinus').onclick = () => zoomBy(-0.1);
 $('zoomPlus').onclick = () => zoomBy(0.1);
 $('lookReset').onclick = () => {
-  const { captions, color, texts, zooms, mute } = state.look;
-  state.look = Object.assign(defaultLook(), { captions, color, texts, zooms, mute });
+  const { captions, color, texts, zooms, splits, cuts, mute } = state.look;
+  state.look = Object.assign(defaultLook(), { captions, color, texts, zooms, splits, cuts, mute });
   closeCrop(); syncLook(); refresh();
 };
 
@@ -497,6 +538,8 @@ preview.addEventListener('pointerdown', e => {
   const onCam = l.layout === 'pip' && x >= p.cam.x && x <= p.cam.x + p.cam.w && y >= p.cam.y && y <= p.cam.y + p.cam.h;
   drag = { x: e.clientX, y: e.clientY, k: preview.width / r.width };
   const hit = quickEdit.isOpen() && [...textHits].reverse().find(b => x >= b.x - 8 && x <= b.x + b.w + 8 && y >= b.y - 8 && y <= b.y + b.h + 8);
+  // inside Quick Edit the video only moves on the Position tab, so it isn't nudged by accident
+  if (!hit && quickEdit.isOpen() && quickEdit.tab() !== 'move') { drag = null; return; }
   if (hit) {
     Object.assign(drag, { text: hit.item, tx: hit.item.x, ty: hit.item.y });
     return preview.setPointerCapture(e.pointerId);
@@ -631,6 +674,8 @@ async function createClip(forceRealtime = false) {
     if (written.some(c => !(c.start >= 0 && c.end > c.start))) return say($('createMsg'), 'Each caption needs a "To" time later than its "From" time.', 'error');
     if (written.some(c => c.start >= duration)) return say($('createMsg'), `A caption starts after the clip ends. Caption times count from the clip start (0 to ${duration}).`, 'error');
   }
+  const length = totalLength(keptRanges(start, duration, look.cuts));
+  if (length < 0.2) return say($('createMsg'), 'Every part of this clip is removed. Open Quick Edit and restore a part.', 'error');
   const mode = forceRealtime ? 'realtime' : state.engine.mode;
   // must be created during the tap, otherwise the browser keeps it muted
   const audioContext = mode === 'realtime' ? new AudioContext() : null;
@@ -659,11 +704,11 @@ async function createClip(forceRealtime = false) {
     const check = await probe(out.blob);
     if (!check) throw new Error('The finished file could not be opened, so it was discarded.');
     if (check.w !== size.w || check.h !== size.h) throw new Error(`The file came out as ${check.w}×${check.h} instead of ${size.w}×${size.h}, so it was discarded.`);
-    const length = Number.isFinite(check.duration) ? check.duration : out.duration;
+    const made = Number.isFinite(check.duration) ? check.duration : out.duration;
     const stamp = formatTime(start, false).replaceAll(':', '-');
     const clip = {
-      id: Date.now(), name: `ClipRush_${stamp}_${+duration.toFixed(1)}s.${out.ext}`, blob: out.blob,
-      duration: length, format, w: check.w, h: check.h, size: out.blob.size, created: Date.now(),
+      id: Date.now(), name: `ClipRush_${stamp}_${+length.toFixed(1)}s.${out.ext}`, blob: out.blob,
+      duration: made, format, w: check.w, h: check.h, size: out.blob.size, created: Date.now(),
       start, requested, hasAudio: out.hasAudio, muted: look.mute
     };
     showResult(clip, (performance.now() - began) / 1000);
@@ -830,17 +875,18 @@ function editSummary() {
   if (texts) parts.push(texts === 1 ? '1 text' : texts + ' texts');
   if (colorFilter(l.color) !== 'none') parts.push('colour');
   if (zooms) parts.push(zooms === 1 ? '1 zoom' : zooms + ' zooms');
+  if (!selection().error && duration - totalLength(keptRanges(start, duration, l.cuts)) > 0.05) parts.push('removed parts');
   if (l.mute) parts.push('muted');
   return parts.join(', ');
 }
 function paintEditSummary() {
   const text = editSummary(), l = state.look;
   $('editSummary').textContent = text ? 'This clip includes: ' + text + '.' : '';
-  $('editClear').hidden = !(l.texts.length || l.zooms.length || l.mute || colorFilter(l.color) !== 'none');
+  $('editClear').hidden = !(l.texts.length || l.zooms.length || l.splits.length || l.cuts.length || l.mute || colorFilter(l.color) !== 'none');
 }
 $('editClear').onclick = () => {
-  const { color, texts, zooms, mute } = defaultLook();
-  Object.assign(state.look, { color, texts, zooms, mute }); refresh();
+  const { color, texts, zooms, splits, cuts, mute } = defaultLook();
+  Object.assign(state.look, { color, texts, zooms, splits, cuts, mute }); refresh();
 };
 $('editBtn').onclick = () => quickEdit.open();
 $('editResultBtn').onclick = () => {
@@ -850,5 +896,9 @@ $('editResultBtn').onclick = () => {
   else { state.durationChoice = 'custom'; $('customInput').value = +c.requested.toFixed(2); }
   refresh(); quickEdit.open();
 };
+
+// the editor's address can't be reopened without a video, so a reload starts on the main page
+if (location.hash === '#edit') history.replaceState(null, '', location.pathname + location.search);
+history.scrollRestoration = 'manual';
 
 paintSettings(); renderCaptions(); syncLook(); refresh();

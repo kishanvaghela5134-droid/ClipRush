@@ -116,7 +116,7 @@
     </div>
 
     <details class="card" id="lookCard">
-      <summary>Crop, zoom &amp; facecam layout</summary>
+      <summary>Crop, position &amp; facecam layout</summary>
       <label class="lbl" for="layoutSel">Layout</label>
       <select id="layoutSel">
         <option value="full">Full gameplay</option>
@@ -124,18 +124,31 @@
         <option value="split-cam-top">Facecam top, gameplay bottom</option>
         <option value="pip">Picture-in-picture</option>
       </select>
-      <span class="lbl">Framing</span>
-      <div class="seg" id="framingSeg"><button data-v="fill">Fill frame</button><button data-v="fit">Fit entire video</button></div>
-      <label class="lbl" for="zoom">Zoom <output id="zoomOut"></output></label>
-      <div class="row">
-        <button class="fixed" id="zoomMinus" aria-label="Zoom out">−</button>
-        <input id="zoom" type="range" min="0.5" max="4" step="0.05" value="1">
-        <button class="fixed" id="zoomPlus" aria-label="Zoom in">+</button>
+      <div id="posBox">
+        <span class="lbl">Framing</span>
+        <div class="seg" id="framingSeg"><button data-v="fill">Fill frame</button><button data-v="fit">Fit entire video</button></div>
+        <label class="lbl" for="zoom">Video size (zoom) <output id="zoomOut"></output></label>
+        <div class="row">
+          <button class="fixed" id="zoomMinus" aria-label="Zoom out">−</button>
+          <input id="zoom" type="range" min="0.5" max="4" step="0.05" value="1">
+          <button class="fixed" id="zoomPlus" aria-label="Zoom in">+</button>
+        </div>
+        <label class="lbl" for="posX">Left ↔ right <output id="posXOut"></output></label>
+        <div class="row">
+          <button class="fixed" data-pos="posX" data-d="-0.01" aria-label="1 percent left">−1%</button>
+          <input id="posX" type="range" min="0" max="1" step="0.01" value="0.5">
+          <button class="fixed" data-pos="posX" data-d="0.01" aria-label="1 percent right">+1%</button>
+        </div>
+        <label class="lbl" for="posY">Top ↕ bottom <output id="posYOut"></output></label>
+        <div class="row">
+          <button class="fixed" data-pos="posY" data-d="-0.01" aria-label="1 percent up">−1%</button>
+          <input id="posY" type="range" min="0" max="1" step="0.01" value="0.5">
+          <button class="fixed" data-pos="posY" data-d="0.01" aria-label="1 percent down">+1%</button>
+        </div>
+        <p class="hint">0% is the left or top edge, 50% is the centre, 100% is the right or bottom edge.</p>
+        <p id="posHint" class="msg warn" hidden></p>
+        <button id="posCentre">Centre (50% / 50%)</button>
       </div>
-      <label class="lbl" for="posX">Move left ↔ right</label>
-      <input id="posX" type="range" min="0" max="1" step="0.005" value="0.5">
-      <label class="lbl" for="posY">Move up ↕ down</label>
-      <input id="posY" type="range" min="0" max="1" step="0.005" value="0.5">
       <div id="splitBox" hidden>
         <label class="lbl" for="camShare">Facecam height <output id="camShareOut"></output></label>
         <input id="camShare" type="range" min="0.2" max="0.65" step="0.01" value="0.35">
@@ -176,7 +189,7 @@
     </fieldset>
 
     <div class="card">
-      <button id="editBtn" class="accent">✎ Quick Edit (trim, text, colour, zoom)</button>
+      <button id="editBtn" class="accent">✎ Quick Edit (trim, split, text, position)</button>
       <p id="editSummary" class="hint center"></p>
       <button id="editClear" class="small ghost" hidden>Remove these edits</button>
       <button id="createBtn" class="primary">Create Clip</button>
@@ -238,21 +251,20 @@
 </main>
 
 <!-- QUICK EDIT -->
-<div id="qe" role="dialog" aria-modal="true" aria-label="Quick Edit" hidden>
-  <div class="qe-head"><h2>Quick Edit</h2><button id="qeDone" class="small accent">Done</button></div>
-  <div id="qeStage" class="stage"></div>
-  <div class="qe-transport">
-    <button id="qePlay" class="small">▶ Play</button>
-    <span id="qeTime" class="hint mono"></span>
-  </div>
-  <div id="qeTrack">
-    <i id="qeSel"></i><b id="qeHead"></b>
-    <span id="qeStartH" role="slider" aria-label="Clip start" tabindex="0"></span>
-    <span id="qeEndH" role="slider" aria-label="Clip end" tabindex="0"></span>
-  </div>
-  <div class="row between mono hint"><span id="qeLo"></span><span id="qeRange"></span><span id="qeHi"></span></div>
-  <div class="seg" id="qeTabs">
-    <button data-v="trim" aria-pressed="true">Trim</button><button data-v="text">Text</button><button data-v="color">Colour</button><button data-v="zoom">Zoom</button>
+<div id="qe" aria-label="Quick Edit" hidden>
+  <div class="qe-top">
+    <div class="qe-head"><button id="qeDone" class="small">← Back</button><h2>Quick Edit</h2><button id="qeCreate" class="primary small">Create Clip</button></div>
+    <div id="qeStage" class="stage"></div>
+    <div class="qe-transport">
+      <button id="qePlay" class="small">▶ Play</button>
+      <span id="qeRange" class="hint mono"></span>
+      <span id="qeTime" class="hint mono"></span>
+    </div>
+    <div id="qeTrack">
+      <i id="qeSel"></i><div id="qeMarks"></div><b id="qeHead"></b>
+      <span id="qeStartH" role="slider" aria-label="Clip start" tabindex="0"></span>
+      <span id="qeEndH" role="slider" aria-label="Clip end" tabindex="0"></span>
+    </div>
   </div>
   <div class="qe-body">
     <section data-tab="trim">
@@ -260,6 +272,14 @@
       <div class="row nudge"><span>Start</span><button data-nudge="start" data-d="-0.1">−0.1s</button><button data-nudge="start" data-d="0.1">+0.1s</button><button id="qeSetStart">Set here</button></div>
       <div class="row nudge"><span>End</span><button data-nudge="end" data-d="-0.1">−0.1s</button><button data-nudge="end" data-d="0.1">+0.1s</button><button id="qeSetEnd">Set here</button></div>
       <label class="switch"><span>Mute clip sound</span><input id="qeMute" type="checkbox"><i></i></label>
+    </section>
+    <section data-tab="split" hidden>
+      <p class="hint">Pause where you want to cut, then tap Split here. Remove the parts you don't want; the parts you keep are joined into one clip.</p>
+      <button id="qeSplit" class="primary">✂ Split here</button>
+      <p id="qeSplitMsg" class="msg warn" role="status" hidden></p>
+      <div id="qeParts"></div>
+      <p id="qeFinal" class="hint"></p>
+      <div class="row"><button id="qeSplitUndo">Undo last split</button><button id="qeSplitReset" class="ghost">Remove all splits</button></div>
     </section>
     <section data-tab="text" hidden>
       <button id="qeAddText" class="accent">+ Add text</button>
@@ -290,8 +310,14 @@
       <button id="qeZoom" class="primary">Zoom here</button>
       <div id="qeZooms" class="chips"></div>
     </section>
+    <section data-tab="move" hidden>
+      <p class="hint">Use the sliders for exact placement, or drag the video on the preview.</p>
+      <div id="qePosSlot"></div>
+    </section>
   </div>
-  <button id="qeCreate" class="primary">Done &amp; Create Clip</button>
+  <div class="seg" id="qeTabs">
+    <button data-v="trim" aria-pressed="true">Trim</button><button data-v="split">Split</button><button data-v="text">Text</button><button data-v="color">Colour</button><button data-v="zoom">Zoom</button><button data-v="move">Position</button>
+  </div>
 </div>
 
 <nav>

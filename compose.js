@@ -36,8 +36,24 @@ export const defaultLook = () => ({
   color: { brightness: 1, contrast: 1, saturation: 1 },
   texts: [],   // { text, start, end (null = clip end), x, y, size, color, box }
   zooms: [],   // { at (seconds in the source video), len, strength, target: 'face' | 'video' }
+  splits: [],  // Split tool: split points (seconds in the source video)
+  cuts: [],    // [from, to] source ranges removed from the clip
   mute: false
 });
+
+// The parts of [start, start + duration] that are left after removed ranges.
+export function keptRanges(start, duration, cuts = []) {
+  const end = start + duration, kept = [];
+  let from = start;
+  for (const [a, b] of [...cuts].sort((x, y) => x[0] - y[0])) {
+    if (b <= from || a >= end) continue;
+    if (a - from > 0.05) kept.push([from, a]);
+    from = b;
+  }
+  if (end - from > 0.05) kept.push([from, end]);
+  return kept;
+}
+export const totalLength = ranges => ranges.reduce((sum, [a, b]) => sum + b - a, 0);
 
 export function colorFilter(c) {
   if (!c || (c.brightness === 1 && c.contrast === 1 && c.saturation === 1)) return 'none';

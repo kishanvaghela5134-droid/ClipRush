@@ -32,9 +32,9 @@ The file must be the same, untrimmed video, or the times won't line up. Don't do
 ## Update your live app
 
 1. Extract the new zip into a new folder.
-2. Open your existing repository (don't create a new one). Tap **Add file** > **Upload files** and select **all** the extracted files. Version 3 adds `export-worker.js` and `edit.js`, and the app won't work without them.
+2. Open your existing repository (don't create a new one). Tap **Add file** > **Upload files** and select **all** the extracted files. Make sure `export-worker.js` and `edit.js` are included.
 3. Tap **Commit changes**. Files with the same name are replaced. Pages settings and your link stay the same.
-4. Wait a few minutes, then close ClipRush fully and open it again while online. If you don't see **Quick Edit**, reload once more.
+4. Wait a few minutes, then close ClipRush fully and open it again while online. If you don't see the **Split** tool in Quick Edit, reload once more.
 
 On another web host, upload all the files into the same folder as before.
 
@@ -61,14 +61,16 @@ If the video ends before your chosen duration, ClipRush cuts the clip to the las
 
 ## Quick Edit
 
-Set a start time, then tap **Quick Edit**.
+Set a start time, then tap **Quick Edit**. It opens as its own page. Pick a tool at the bottom. **Back** (or your phone's back button) returns to the main page and keeps your edits.
 
 - **Trim:** drag the two white handles, use the 0.1 second buttons, or **Set here**. You can mute the sound.
-- **Text:** add text, drag it on the preview, and choose colour, size, background and timing.
+- **Split:** pause where you want to cut and tap **Split here**. Tap **Remove** on the parts you don't want. The parts you keep are joined into one clip. **Restore**, **Undo last split** and **Remove all splits** undo it.
+- **Text:** add text, drag it on the preview, and choose colour, size, background and timing. Times count along the clip as it was before any parts were removed.
 - **Colour:** brightness, contrast, saturation and presets.
 - **Zoom:** pause before a reaction and tap **Zoom here**. Choose the facecam or the whole video, the strength and the length. Select your facecam area first. Zooms are manual.
+- **Position:** video size, plus **Left ↔ right** and **Top ↕ bottom** sliders from 0% to 100% (50% is the centre), with 1% buttons. If the video already fits exactly in one direction, change the size to move it that way.
 
-Edits stay on for further clips from the same video until you tap **Remove these edits**. Tap **Create Clip** to export them. Speed changes, joining clips and transitions are not included.
+Edits stay on for further clips from the same video until you tap **Remove these edits**. Tap **Create Clip** to export them. Speed changes, adding another video and transitions are not included. The preview may pause briefly where a part was removed. Sound can differ from the picture by about a hundredth of a second at a join, and a faint click is possible there.
 
 ## Two export modes
 

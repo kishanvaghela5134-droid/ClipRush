@@ -78,23 +78,46 @@ progress{width:100%;height:10px;accent-color:var(--accent)}
 nav{position:fixed;left:0;right:0;bottom:0;display:grid;grid-template-columns:repeat(4,1fr);gap:4px;background:#111318;border-top:1px solid var(--line);padding:8px 8px calc(8px + env(safe-area-inset-bottom));z-index:5}
 nav button{background:none;border:0;color:var(--dim);font-size:13px;padding:6px 2px}
 nav button[aria-current=page]{background:var(--raise);color:var(--text)}
-#qe{position:fixed;inset:0;z-index:20;background:var(--bg);display:flex;flex-direction:column;gap:8px;padding:10px 14px calc(10px + env(safe-area-inset-bottom));max-width:620px;margin:auto;overflow-y:auto}
-#qe>*{flex:0 0 auto}
-.qe-head,.qe-transport{display:flex;align-items:center;justify-content:space-between;gap:10px}
-#qeStage #preview{max-height:36vh;min-height:150px}
+#qe{max-width:620px;margin:auto;padding:0 14px 12px}
+.qe-top{position:sticky;top:0;z-index:4;background:var(--bg);display:flex;flex-direction:column;gap:8px;padding:8px 0 10px;border-bottom:1px solid var(--line)}
+.qe-head,.qe-transport{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.qe-head h2{font-size:17px}.qe-head button{min-width:84px}
+.qe-transport .hint{font-size:12px;text-align:center}
+#qeStage #preview{max-height:30vh;min-height:140px}
 #qeTrack{position:relative;height:48px;margin:0 12px;background:var(--raise);border-radius:8px;touch-action:none;cursor:pointer}
 #qeSel{position:absolute;top:0;bottom:0;background:rgba(124,92,255,.5);border-block:2px solid var(--accent)}
 #qeHead{position:absolute;top:-3px;bottom:-3px;width:3px;margin-left:-1px;background:var(--warn);pointer-events:none}
 #qeTrack span{position:absolute;top:0;bottom:0;width:36px;margin-left:-18px}
 #qeTrack span::after{content:'';position:absolute;left:13px;top:6px;bottom:6px;width:10px;border-radius:5px;background:#fff}
-#qeTabs{flex-wrap:nowrap}
-#qe>.qe-body{flex:1 0 150px;min-height:150px;overflow-y:auto}
-.qe-body section{display:flex;flex-direction:column;gap:10px;padding-bottom:8px}
+#qeMarks{position:absolute;inset:0;pointer-events:none;overflow:hidden}
+#qeMarks i{position:absolute;top:0;bottom:0}
+#qeMarks .cut{background:repeating-linear-gradient(45deg,#3a1a20 0 6px,#6e2b36 6px 12px)}
+#qeMarks .mark{width:2px;margin-left:-1px;background:#fff}
+#qeTabs{position:fixed;left:0;right:0;bottom:0;z-index:5;max-width:620px;margin:auto;display:grid;grid-template-columns:repeat(6,1fr);gap:3px;background:#111318;border-top:1px solid var(--line);padding:8px 5px calc(8px + env(safe-area-inset-bottom))}
+#qeTabs button{min-width:0;padding:6px 0;font-size:12px}
+.qe-body{padding-top:12px}
+.qe-body section{display:flex;flex-direction:column;gap:10px}
+#qeCropSlot #cropper{scroll-margin-bottom:80px}
+#posBox{display:flex;flex-direction:column;gap:10px}
+#posBox .row>.fixed{flex-basis:56px;padding:6px 2px}
+output{color:var(--text);font-weight:650;font-variant-numeric:tabular-nums}
+.part{display:flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:12px;padding:6px;margin-bottom:6px}
+.part>button:first-child{flex:1;flex-direction:column;align-items:flex-start;gap:2px;background:none;border:0;text-align:left;min-width:0}
+.part small{color:var(--dim);font-weight:400}
+.part.removed{border-style:dashed;border-color:#6e2b36}.part.removed>button:first-child{opacity:.6}
+.part>button:not(:first-child){flex:0 0 auto;min-width:48px}
 .nudge>span{flex:0 0 40px;font-size:13px;color:var(--dim)}.nudge button{padding:6px 2px;font-size:14px}
 .swatches{display:flex;gap:8px;flex-wrap:wrap}.swatches button{width:44px;min-height:44px;border-radius:50%;border:2px solid var(--line)}
 .swatches button[aria-pressed=true]{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent)}
 #qeTexts .swatches button{flex:0 0 44px;align-self:center;padding:0}
 #qeTexts .row button{flex:1;align-self:auto}
-body.editing{overflow:hidden}
-@media (max-height:640px){#qeStage #preview{max-height:30vh;min-height:130px}#qe>.qe-body{flex:0 0 auto;overflow:visible}}
+/* Quick Edit is its own page: the main screens are taken out of view.
+   The player stays rendered (invisible) so the preview keeps getting frames. */
+body.editing{padding-bottom:calc(76px + env(safe-area-inset-bottom));overflow:visible} /* lets the preview stay on top while scrolling */
+body.editing>header,body.editing>nav{display:none}
+body.editing>main{position:fixed;inset:0;overflow:hidden;opacity:0;pointer-events:none;z-index:-1}
+/* while typing, give the keyboard room */
+#qe.typing #qeStage #preview{max-height:20vh;min-height:100px}
+#qe.typing .qe-transport,#qe.typing #qeTrack{display:none}
+@media (max-height:560px){.qe-top{position:static}#qeStage #preview{max-height:50vh}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;transform:none!important}}

@@ -1,6 +1,6 @@
-// Quick Edit screen: trim timeline, text, colour, sound and manual zoom moments.
+// Quick Edit page: trim, split, text, colour, sound, manual zoom moments and position.
 // It only changes state.look and the start/duration fields; export reads those.
-import { parseTime, formatTime, defaultLook, zoomAt } from './compose.js';
+import { formatTime, keptRanges, totalLength } from './compose.js';
 
 const $ = id => document.getElementById(id);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -10,6 +10,8 @@ const COLORS = [['#ffffff', 'White'], ['#ffe14d', 'Yellow'], ['#ff4d5e', 'Red'],
 export function setupQuickEdit(app) {
   const { state, player, preview } = app;
   const root = $('qe'), previewHome = preview.parentElement, cropper = $('cropper'), cropHome = cropper.parentElement, cropNext = cropper.nextSibling;
+  const posBox = $('posBox'), posHome = posBox.parentElement, posNext = posBox.nextElementSibling, page = document.querySelector('main');
+  let mainScroll = 0;
   let open = false, view = { lo: 0, hi: 1 }, drag = null, tab = 'trim';
   const choice = { target: 'face', strength: 1.6, len: 1.5 };
 
@@ -114,10 +116,116 @@ export function setupQuickEdit(app) {
     if (!player.paused) return player.pause();
     const t = player.currentTime;
     state.previewEnd = null;
-    if (t < c.start - 0.05 || t >= c.end - 0.1) player.currentTime = c.start;
-    state.previewEnd = c.end;
+    const kept = keptRanges(c.start, c.duration, state.look.cuts);
+    if (!kept.length) return;
+    const end = kept.at(-1)[1];
+    if (t < c.start - 0.05 || t >= end - 0.1) player.currentTime = kept[0][0];
+    state.previewEnd = end;
     try { await player.play(); } catch { /* the browser refused; tapping again works */ }
   };
+
+  /* ----- split ----- */
+  const near = (a, b) => Math.abs(a - b) < 0.05;
+  // the clip divided at every split point and removed-range edge
+  function parts() {
+    const c = clip(); if (!c) return [];
+    const marks = [c.start];
+    for (const t of [...state.look.splits, ...state.look.cuts.flat()].sort((a, b) => a - b))
+      if (t > c.start + 0.05 && t < c.end - 0.05 && !near(t, marks.at(-1))) marks.push(t);
+    marks.push(c.end);
+    return marks.slice(1).map((b, i) => {
+      const a = marks[i], mid = (a + b) / 2;
+      return { a, b, removed: state.look.cuts.some(([x, y]) => mid >= x && mid < y) };
+    });
+  }
+  function setRemoved(a, b, removed) {
+    // take [a, b] out of the removed ranges, then add it back if wanted
+    const cuts = [];
+    for (const [x, y] of state.look.cuts) {
+      if (Math.min(y, a) - x > 0.05) cuts.push([x, Math.min(y, a)]);
+      if (y - Math.max(x, b) > 0.05) cuts.push([Math.max(x, b), y]);
+    }
+    if (removed) cuts.push([a, b]);
+    state.look.cuts = cuts.sort((p, q) => p[0] - q[0]);
+  }
+  const splitSay = text => { $('qeSplitMsg').textContent = text; $('qeSplitMsg').hidden = !text; };
+  function changed() { state.previewEnd = null; app.refresh(); paint(); }
+
+  $('qeSplit').onclick = () => {
+    const c = clip(); if (!c) return;
+    player.pause();
+    const t = Math.round(player.currentTime * 100) / 100;
+    if (t <= c.start || t >= c.end) return splitSay('Move to a moment inside the clip first: play and pause, or tap the bar.');
+    if (parts().some(p => Math.abs(t - p.a) < 0.2 || Math.abs(t - p.b) < 0.2)) return splitSay('That is too close to an edge or another split. Move at least 0.2 seconds away.');
+    state.look.splits.push(t);
+    splitSay(''); changed();
+  };
+  // the newest split that is inside the current clip
+  const lastSplit = () => {
+    const c = clip(); if (!c) return -1;
+    for (let i = state.look.splits.length - 1; i >= 0; i--) {
+      const t = state.look.splits[i];
+      if (t > c.start + 0.05 && t < c.end - 0.05) return i;
+    }
+    return -1;
+  };
+  $('qeSplitUndo').onclick = () => {
+    const i = lastSplit(); if (i < 0) return;
+    const t = state.look.splits[i], list = parts();
+    const left = list.find(p => near(p.b, t)), right = list.find(p => near(p.a, t));
+    // two parts become one again; it stays removed only if both halves were removed
+    if (left && right && !(left.removed && right.removed)) setRemoved(left.a, right.b, false);
+    else if (left && right) setRemoved(left.a, right.b, true);
+    state.look.splits.splice(i, 1);
+    splitSay(''); changed();
+  };
+  $('qeSplitReset').onclick = () => { state.look.splits = []; state.look.cuts = []; splitSay(''); changed(); };
+
+  function paintSplit() {
+    const c = clip(); if (!c) return;
+    const list = parts(), kept = list.filter(p => !p.removed).length;
+    const rel = t => (t - c.start).toFixed(1);
+    $('qeParts').replaceChildren(...(list.length < 2 && !list[0]?.removed ? [] : list.map((p, i) => {
+      const row = document.createElement('div'); row.className = 'part' + (p.removed ? ' removed' : '');
+      const name = document.createElement('button');
+      const title = document.createElement('span'); title.textContent = `Part ${i + 1}${p.removed ? ' · removed' : ''}`;
+      const range = document.createElement('small'); range.textContent = `${rel(p.a)}s → ${rel(p.b)}s (${(p.b - p.a).toFixed(1)} sec)`;
+      name.append(title, range);
+      name.onclick = () => { player.pause(); state.previewEnd = null; seek(p.a + 0.01); };
+      row.append(name);
+      if (!p.removed) {
+        const play = document.createElement('button'); play.textContent = '▶'; play.setAttribute('aria-label', `Play part ${i + 1}`);
+        play.onclick = () => { state.previewEnd = null; player.currentTime = p.a; state.previewEnd = p.b; player.play().catch(() => {}); };
+        row.append(play);
+      }
+      const toggle = document.createElement('button');
+      toggle.textContent = p.removed ? 'Restore' : 'Remove';
+      toggle.setAttribute('aria-label', `${toggle.textContent} part ${i + 1}`);
+      toggle.className = p.removed ? 'accent' : 'danger';
+      toggle.disabled = !p.removed && kept < 2; // something has to be left
+      toggle.onclick = () => { player.pause(); setRemoved(p.a, p.b, !p.removed); splitSay(''); changed(); };
+      row.append(toggle);
+      return row;
+    })));
+    const length = totalLength(keptRanges(c.start, c.duration, state.look.cuts));
+    $('qeFinal').textContent = length < 0.2 ? 'Every part is removed. Restore one before creating the clip.' : `Finished clip: ${length.toFixed(1)} sec`;
+    $('qeSplitUndo').disabled = lastSplit() < 0;
+    $('qeSplitReset').disabled = !state.look.splits.length && !state.look.cuts.length;
+  }
+  function paintMarks() {
+    const span = view.hi - view.lo || 1, pct = t => clamp((t - view.lo) / span, 0, 1) * 100;
+    const items = [];
+    for (const p of parts()) {
+      if (p.removed) {
+        const i = document.createElement('i'); i.className = 'cut';
+        i.style.left = pct(p.a) + '%'; i.style.width = pct(p.b) - pct(p.a) + '%'; items.push(i);
+      }
+    }
+    for (const p of parts().slice(1)) {
+      const i = document.createElement('i'); i.className = 'mark'; i.style.left = pct(p.a) + '%'; items.push(i);
+    }
+    $('qeMarks').replaceChildren(...items);
+  }
 
   /* ----- text ----- */
   function renderTexts() {
@@ -238,16 +346,16 @@ export function setupQuickEdit(app) {
     player.currentTime = Math.max(c.start, at - 0.4);
     state.previewEnd = Math.min(c.end, at + choice.len + 0.4);
     player.play().catch(() => {});
-    preview.scrollIntoView({ block: 'nearest' });
+    window.scrollTo(0, 0);
   };
-  $('qeCam').onclick = () => { player.pause(); app.openCrop('camRect'); cropper.scrollIntoView({ block: 'nearest' }); };
+  $('qeCam').onclick = () => { player.pause(); app.openCrop('camRect'); cropper.scrollIntoView({ block: 'end', behavior: 'smooth' }); };
 
   /* ----- screen ----- */
   $('qeTabs').onclick = e => {
     const b = e.target.closest('button'); if (!b) return;
     tab = b.dataset.v;
     if (tab !== 'zoom') app.closeCrop();
-    paint();
+    splitSay(''); paint(); window.scrollTo(0, 0);
   };
   function paintTimeline() {
     const c = clip(); if (!c) return;
@@ -255,7 +363,7 @@ export function setupQuickEdit(app) {
     $('qeStartH').style.left = pct(c.start); $('qeEndH').style.left = pct(c.end);
     $('qeSel').style.left = pct(c.start);
     $('qeSel').style.width = clamp((c.end - c.start) / span, 0, 1) * 100 + '%';
-    $('qeLo').textContent = formatTime(view.lo, false); $('qeHi').textContent = formatTime(view.hi, false);
+    paintMarks();
     $('qeRange').textContent = `${formatTime(tenth(c.start))} → ${formatTime(tenth(c.end))}`;
     for (const [id, v] of [['qeStartH', c.start], ['qeEndH', c.end]]) $(id).setAttribute('aria-valuetext', formatTime(tenth(v)));
     tick();
@@ -265,15 +373,36 @@ export function setupQuickEdit(app) {
     const c = clip(); if (!c) return;
     const t = player.currentTime;
     $('qeHead').style.left = clamp((t - view.lo) / (view.hi - view.lo || 1), 0, 1) * 100 + '%';
-    $('qeTime').textContent = `${clamp(t - c.start, 0, c.duration).toFixed(1)} / ${c.duration.toFixed(1)} sec`;
+    const removed = state.look.cuts.some(([a, b]) => t >= a && t < b - 0.03 && t >= c.start && t < c.end);
+    $('qeTime').textContent = removed && player.paused ? 'Removed part' : `${clamp(t - c.start, 0, c.duration).toFixed(1)} / ${c.duration.toFixed(1)} sec`;
     $('qePlay').textContent = player.paused ? '▶ Play' : '❚❚ Pause';
   }
   function paint() {
     $('qeTabs').querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.v === tab)));
     root.querySelectorAll('[data-tab]').forEach(s => s.hidden = s.dataset.tab !== tab);
     $('qeMute').checked = state.look.mute;
-    paintColor(); paintZoom(); paintTimeline();
+    preview.style.touchAction = tab === 'move' || tab === 'text' ? 'none' : 'pan-y';
+    paintColor(); paintZoom(); paintSplit(); paintTimeline();
   }
+  // while a keyboard is up, shrink the preview so the field being typed in stays visible
+  let typingTimer, fullHeight = 0;
+  // Android can close the keyboard without leaving the field
+  window.visualViewport?.addEventListener('resize', () => {
+    if (root.classList.contains('typing') && window.visualViewport.height >= fullHeight - 80) root.classList.remove('typing');
+  });
+  const isField = el => el.matches('textarea, input[type=number]');
+  root.addEventListener('focusin', e => {
+    if (!isField(e.target)) return;
+    clearTimeout(typingTimer);
+    if (!root.classList.contains('typing')) fullHeight = window.visualViewport?.height ?? innerHeight;
+    root.classList.add('typing');
+    typingTimer = setTimeout(() => e.target.scrollIntoView({ block: 'center' }), 300);
+  });
+  root.addEventListener('focusout', e => {
+    if (!isField(e.target)) return;
+    // wait, so that a button being tapped doesn't move away under the finger
+    clearTimeout(typingTimer); typingTimer = setTimeout(() => root.classList.remove('typing'), 300);
+  });
   function show() {
     const c = clip();
     if (open || !c || state.busy) return;
@@ -281,11 +410,15 @@ export function setupQuickEdit(app) {
     app.closeCrop();
     player.pause(); state.previewEnd = null;
     player.muted = state.look.mute;
+    mainScroll = window.scrollY;
     $('qeStage').append(preview);
-    root.hidden = false; root.scrollTop = 0;
+    $('qePosSlot').append(posBox);
+    root.hidden = false;
     document.body.classList.add('editing');
-    frameView(); renderTexts(); paint(); seek(c.start); app.requestDraw();
-    history.pushState({ quickEdit: true }, '');
+    page.inert = true;
+    window.scrollTo(0, 0);
+    frameView(); renderTexts(); splitSay(''); paint(); seek(c.start); app.requestDraw();
+    history.pushState({ quickEdit: true }, '', '#edit'); // a page of its own, so Back works
   }
   function hide(fromBack = false) {
     if (!open) return;
@@ -293,9 +426,14 @@ export function setupQuickEdit(app) {
     app.closeCrop();
     player.pause(); player.muted = false; state.previewEnd = null;
     previewHome.append(preview);
+    preview.style.touchAction = '';
     cropHome.insertBefore(cropper, cropNext);
+    posHome.insertBefore(posBox, posNext);
+    clearTimeout(typingTimer); root.classList.remove('typing');
     root.hidden = true;
     document.body.classList.remove('editing');
+    page.inert = false;
+    window.scrollTo(0, mainScroll);
     app.refresh();
     // the Android back button closes the editor; leave no extra history entry behind
     if (!fromBack && history.state?.quickEdit) history.back();
@@ -305,7 +443,7 @@ export function setupQuickEdit(app) {
   $('qeCreate').onclick = () => { hide(); $('progressBox').scrollIntoView({ block: 'center' }); app.create(); };
 
   return {
-    open: show, close: () => hide(), isOpen: () => open, tick,
+    open: show, close: () => hide(), isOpen: () => open, tab: () => tab, tick,
     placeCropper() {
       if (open) $('qeCropSlot').append(cropper);
       else if (cropper.parentElement !== cropHome) cropHome.insertBefore(cropper, cropNext);

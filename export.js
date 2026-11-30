@@ -2,7 +2,7 @@
 //  fast     - WebCodecs: reads MP4/MOV samples, decodes, redraws, encodes H.264, copies original audio.
 //  realtime - MediaRecorder: plays the clip and records it. Used when "fast" can't handle the input.
 import { readMP4, sampleReader, writeMP4 } from './mp4.js';
-import { drawFrame } from './compose.js';
+import { drawFrame, keptRanges, totalLength } from './compose.js';
 
 export const MAX_OUTPUT_BYTES = 700e6;
 const AUDIO_ESTIMATE = 192000;
@@ -56,18 +56,31 @@ const aborted = () => new DOMException('Export cancelled', 'AbortError');
 export async function exportFast({ blob, info, start, duration, look, size, onProgress, signal }) {
   const { video, audio } = info;
   const { w: W, h: H } = size;
-  let videoEnd = 0, first = 0;
+  const ranges = keptRanges(start, duration, look.cuts);
+  // Joins are moved onto the nearest video frame, so no frame flashes by for a few milliseconds.
+  const joins = ranges.flat().filter(t => t > start + 1e-3 && t < start + duration - 1e-3).map(t => ({ t, frame: Infinity }));
+  let videoEnd = 0;
   for (let i = 0; i < video.count; i++) {
     const p = video.pts(i);
     videoEnd = Math.max(videoEnd, p + video.durs[i] / video.timescale);
-    if (video.key[i] && p <= start + 1e-4) first = i;
+    for (const j of joins) if (Math.abs(p - j.t) < Math.abs(j.frame - j.t)) j.frame = p;
   }
-  const end = Math.min(start + duration, videoEnd);
-  const length = end - start;
+  const snap = t => joins.find(j => j.t === t)?.frame ?? t;
+  // the kept parts of the clip; "at" is where each one lands in the output
+  let length = 0;
+  const parts = ranges
+    .map(([a, b]) => [snap(a), Math.min(snap(b), videoEnd)]).filter(([a, b]) => b - a > 0.02)
+    .map(([a, b]) => { const part = { a, b, at: length, first: 0 }; length += b - a; return part; });
   if (length <= 0.05) throw new Error('There is no video at that timestamp.');
+  for (let i = 0; i < video.count; i++) {
+    if (!video.key[i]) continue;
+    const p = video.pts(i);
+    for (const part of parts) if (p <= part.a + 1e-4) part.first = i;
+  }
 
   let inRange = 0;
-  for (let i = first; i < video.count && video.dtsTime(i) < end + 1; i++) { const p = video.pts(i); if (p >= start && p < end) inRange++; }
+  for (const { a, b, first } of parts)
+    for (let i = first; i < video.count && video.dtsTime(i) < b + 1; i++) { const p = video.pts(i); if (p >= a && p < b) inRange++; }
   const sourceFps = inRange / length || 30;
   const fps = Math.min(60, Math.max(1, sourceFps));
   const config = await encoderConfig(W, H, fps);
@@ -95,7 +108,9 @@ export async function exportFast({ blob, info, start, duration, look, size, onPr
   encoder.addEventListener?.('dequeue', () => wake());
 
   let nextKey = 0, nextSlot = 0, held = null;
-  const emit = (frame, outTs, frameDur) => {
+  let part = parts[0], partStarted = false;
+  // outTs: time in the finished clip. clipTime: time from the clip start, used for text and zooms.
+  const emit = (frame, outTs, clipTime, frameDur) => {
     let src = frame, sw = frame.displayWidth, sh = frame.displayHeight;
     if (video.rotation) {
       const turn = video.rotation % 180 !== 0, rw = turn ? sh : sw, rh = turn ? sw : sh;
@@ -105,9 +120,9 @@ export async function exportFast({ blob, info, start, duration, look, size, onPr
       rctx.drawImage(frame, -sw / 2, -sh / 2, sw, sh);
       src = rotated; sw = rw; sh = rh;
     }
-    drawFrame(ctx, src, sw, sh, W, H, look, outTs);
+    drawFrame(ctx, src, sw, sh, W, H, look, clipTime);
     const out = new VideoFrame(canvas, { timestamp: Math.round(outTs * 1e6), duration: Math.round(frameDur * 1e6) });
-    const keyFrame = outTs >= nextKey - 1e-4;
+    const keyFrame = !partStarted || outTs >= nextKey - 1e-4;
     if (keyFrame) nextKey = outTs + 2;
     encoder.encode(out, { keyFrame });
     out.close();
@@ -120,11 +135,13 @@ export async function exportFast({ blob, info, start, duration, look, size, onPr
       try {
         activity = Date.now();
         const ts = frame.timestamp / 1e6, dur = (frame.duration || 33333) / 1e6;
-        if (ts + dur > start + 5e-4 && ts < end - 5e-4) {
-          const outTs = lastOut < 0 ? 0 : ts - start;
+        if (ts + dur > part.a + 5e-4 && ts < part.b - 5e-4) {
+          const outTs = lastOut < 0 ? 0 : partStarted ? part.at + ts - part.a : part.at;
+          const clipTime = (partStarted ? ts : part.a) - start;
           // cap very high frame rates at 60 fps
-          if (outTs > lastOut && (sourceFps <= 61 || outTs >= nextSlot - 1e-3)) {
-            emit(frame, outTs, Math.min(dur, end - ts));
+          if (outTs > lastOut && (sourceFps <= 61 || !partStarted || outTs >= nextSlot - 1e-3)) {
+            emit(frame, outTs, clipTime, Math.min(dur, part.b - ts));
+            partStarted = true;
             nextSlot = Math.max(nextSlot + 1 / 60, outTs);
           }
         }
@@ -152,43 +169,61 @@ export async function exportFast({ blob, info, start, duration, look, size, onPr
     encoder.configure(config);
     decoder.configure(decoderConfig(video));
     const read = sampleReader(blob, video);
-    for (let i = first; i < video.count; i++) {
-      if (video.dtsTime(i) >= end + 0.5) break;
-      while (!failure && (decoder.decodeQueueSize > 8 || encoder.encodeQueueSize > 6)) {
-        if (Date.now() - activity > 30000) throw new Error('The video processor stopped responding.');
-        await pause();
+    // each kept part is decoded on its own, from the key frame before it
+    for (const next of parts) {
+      part = next; partStarted = false;
+      for (let i = part.first; i < video.count; i++) {
+        if (video.dtsTime(i) >= part.b + 0.5) break;
+        while (!failure && (decoder.decodeQueueSize > 8 || encoder.encodeQueueSize > 6)) {
+          if (Date.now() - activity > 30000) throw new Error('The video processor stopped responding.');
+          await pause();
+        }
+        if (failure) throw failure;
+        const data = await read(i);
+        decoder.decode(new EncodedVideoChunk({
+          type: video.key[i] ? 'key' : 'delta', timestamp: Math.round(video.pts(i) * 1e6),
+          duration: Math.round(video.durs[i] / video.timescale * 1e6), data
+        }));
       }
-      if (failure) throw failure;
-      const data = await read(i);
-      decoder.decode(new EncodedVideoChunk({
-        type: video.key[i] ? 'key' : 'delta', timestamp: Math.round(video.pts(i) * 1e6),
-        duration: Math.round(video.durs[i] / video.timescale * 1e6), data
-      }));
+      activity = Date.now();
+      await guard(decoder.flush());
     }
-    activity = Date.now();
-    await guard(decoder.flush());
     activity = Date.now();
     await guard(encoder.flush());
     if (!frames || !chunks.length || !description) throw new Error('No video frames were produced for this range.');
 
     let outAudio = null;
     if (audio && !look.mute) {
+      // Original audio packets are copied. With removed parts, whole packets are joined so that
+      // sound stays within about one hundredth of a second of the picture at every join.
       const dur = i => audio.durs[i] / audio.timescale;
-      let a = 0;
-      while (a < audio.count && audio.pts(a) + dur(a) <= start) a++;
-      if (a < audio.count && audio.pts(a) < end) {
-        if (a > 0) a--; // one packet of pre-roll so the first sound decodes cleanly
-        const readA = sampleReader(blob, audio, 1024 * 1024), samples = [], from = audio.pts(a);
-        for (let i = a; i < audio.count && audio.pts(i) < end; i++) {
-          if (signal?.aborted) throw aborted();
-          samples.push({ data: await readA(i), dur: audio.durs[i] });
+      const readA = sampleReader(blob, audio, 1024 * 1024), samples = [];
+      let i = 0, pos = null, skip = 0, delay = 0; // pos: output time where the next packet will start
+      const take = async () => {
+        if (signal?.aborted) throw aborted();
+        samples.push({ data: await readA(i), dur: audio.durs[i] });
+        pos += dur(i); i++;
+      };
+      for (const { a, b, at } of parts) {
+        if (pos === null) {
+          let n = 0;
+          while (n < audio.count && audio.pts(n) + dur(n) <= a) n++;
+          if (n >= audio.count || audio.pts(n) >= b) continue;
+          if (n > 0) n--; // one packet of pre-roll so the first sound decodes cleanly
+          const from = audio.pts(n);
+          skip = Math.max(0, a - from); delay = at + Math.max(0, from - a);
+          i = n; pos = delay - skip;
+          while (i < audio.count && (parts.length === 1 ? audio.pts(i) < b : pos + dur(i) / 2 < at + b - a)) await take();
+        } else {
+          const want = a + (pos - at);
+          while (i < audio.count && audio.pts(i) + dur(i) / 2 < want) i++;
+          while (i < audio.count && pos + dur(i) / 2 < at + b - a) await take();
         }
-        outAudio = {
-          codec: audio.codec === 'opus' ? 'opus' : 'aac', config: audio.description, channels: audio.channels,
-          sampleRate: audio.sampleRate, timescale: audio.timescale, samples,
-          skip: Math.max(0, start - from), delay: Math.max(0, from - start)
-        };
       }
+      if (samples.length) outAudio = {
+        codec: audio.codec === 'opus' ? 'opus' : 'aac', config: audio.description, channels: audio.channels,
+        sampleRate: audio.sampleRate, timescale: audio.timescale, samples, skip, delay
+      };
     }
     if (signal?.aborted) throw aborted();
     const out = writeMP4({ video: { width: W, height: H, description, colorSpace, samples: chunks }, audio: outAudio, duration: length });
@@ -246,6 +281,8 @@ const once = (el, ev, ms = 20000) => new Promise((resolve, reject) => {
   el.addEventListener(ev, ok); el.addEventListener('error', bad);
 });
 
+const clamp01 = v => Math.max(0, Math.min(0.99, v));
+
 // audioContext must be created inside the user's tap
 export async function exportRealtime({ url, start, duration, look, size, onProgress, signal, audioContext }) {
   if (!window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream) throw new Error('This browser cannot record video. Update Chrome and try again.');
@@ -267,7 +304,10 @@ export async function exportRealtime({ url, start, duration, look, size, onProgr
     const ready = once(video, 'loadeddata');
     video.src = url;
     await ready;
-    if (Math.abs(video.currentTime - start) > 0.001) { const s = once(video, 'seeked'); video.currentTime = start; await s; }
+    const ranges = keptRanges(start, duration, look.cuts);
+    if (!ranges.length) throw new Error('There is no video at that timestamp.');
+    const total = totalLength(ranges), from = ranges[0][0];
+    if (Math.abs(video.currentTime - from) > 0.001) { const s = once(video, 'seeked'); video.currentTime = from; await s; }
     node = audioContext.createMediaElementSource(video);
     const dest = audioContext.createMediaStreamDestination();
     node.connect(dest); // goes to the recording only, not the speaker (playback needs it even when muted)
@@ -283,11 +323,23 @@ export async function exportRealtime({ url, start, duration, look, size, onProgr
     let recorded = 0;
     await new Promise((resolve, reject) => {
       let raf, since = 0, lastTime = video.currentTime, moved = performance.now();
+      let n = 0, done = 0, jumping = false, onSeeked = null; // which kept part is playing
       const mark = () => { if (since) { recorded += performance.now() - since; since = 0; } };
       const cleanup = () => {
         cancelAnimationFrame(raf); clearInterval(watch);
         document.removeEventListener('visibilitychange', hidden); signal?.removeEventListener('abort', cancel);
         video.onwaiting = video.onplaying = null;
+        if (onSeeked) video.removeEventListener('seeked', onSeeked);
+      };
+      // skip a removed part: pause the recording, seek, then carry on
+      const jump = () => {
+        jumping = true; mark();
+        if (recorder.state === 'recording') recorder.pause();
+        video.pause();
+        done += ranges[n][1] - ranges[n][0]; n++;
+        onSeeked = () => { onSeeked = null; jumping = false; moved = performance.now(); draw(); video.play().catch(quit); };
+        video.addEventListener('seeked', onSeeked, { once: true });
+        video.currentTime = ranges[n][0];
       };
       const stop = () => { cleanup(); mark(); video.pause(); recorder.onstop = resolve; recorder.stop(); };
       const quit = e => { cleanup(); video.pause(); if (recorder.state !== 'inactive') recorder.stop(); reject(e); };
@@ -296,12 +348,14 @@ export async function exportRealtime({ url, start, duration, look, size, onProgr
       const watch = setInterval(() => {
         if (video.currentTime !== lastTime) { lastTime = video.currentTime; moved = performance.now(); }
         else if (performance.now() - moved > 15000) quit(new Error('Playback stalled during export.'));
-        if (video.currentTime >= start + duration || video.ended) stop();
+        if (jumping) return;
+        if (n < ranges.length - 1) { if (video.currentTime >= ranges[n][1]) jump(); }
+        else if (video.currentTime >= ranges[n][1] || video.ended) stop();
       }, 15);
       let drawn = 0;
       const tick = (now = performance.now()) => {
         // the recording is 30 fps, so drawing more often only wastes phone power
-        if (now - drawn >= 31) { drawn = now; draw(); onProgress(Math.min(0.99, (video.currentTime - start) / duration)); }
+        if (!jumping && now - drawn >= 31) { drawn = now; draw(); onProgress(clamp01((done + video.currentTime - ranges[n][0]) / total)); }
         raf = requestAnimationFrame(tick);
       };
       document.addEventListener('visibilitychange', hidden);
