@@ -507,7 +507,7 @@ function paintPosition() {
 // the facecam area is remembered, so the next video from the same recorder needs no selecting
 const CAM_KEY = 'cliprush.cam';
 function saveCam() {
-  if (!player.videoWidth || !state.camSet) return;
+  if (!player.videoWidth || !state.camSet || state.camSet === 'guess') return;
   try { localStorage.setItem(CAM_KEY, JSON.stringify({ rect: state.look.camRect, ratio: player.videoWidth / player.videoHeight, corner: camCorner })); } catch {}
 }
 let camCorner = 'auto';
@@ -531,9 +531,10 @@ async function findCam(msgEl) {
     if (!found) {
       say(msg, 'No facecam was found. Tap "Select facecam area" and draw it yourself. If you know the corner, pick it above and try again.', 'warn');
     } else {
-      state.look.camRect = found.rect; state.camSet = 'found';
+      state.look.camRect = found.rect; state.camSet = found.guess ? 'guess' : 'found';
       if (camCorner === 'auto') camCorner = found.corner;
-      say(msg, found.confidence >= 0.8 && found.skin > 0.03 ? 'Facecam found. Check the box on the picture and adjust it if needed.' : 'A possible facecam was found. Please check the box on the picture and adjust it.', found.confidence >= 0.8 ? '' : 'warn');
+      say(msg, found.guess ? 'No clear facecam border was seen, so this box is a rough guess from face colours. Please drag it to fit your facecam.'
+        : found.confidence >= 0.8 && found.skin > 0.03 ? 'Facecam found. Check the box on the picture and adjust it if needed.' : 'A possible facecam was found. Please check the box on the picture and adjust it.', found.confidence >= 0.8 && !found.guess ? '' : 'warn');
       saveCam(); syncLook(); refresh(); openCrop('camRect');
     }
   } catch (e) { say(msg, 'The facecam could not be searched for on this video. Select it manually.', 'error'); }

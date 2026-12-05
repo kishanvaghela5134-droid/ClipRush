@@ -77,7 +77,7 @@ Edits stay on for further clips from the same video until you tap **Remove these
 Choose any layout except **Full gameplay** and ClipRush looks for your facecam by itself. It checks nine still frames for a box in a corner whose border stays put while the game changes, then shows the box on the picture. This is a guess, not AI, so always check the box and drag its edges if needed.
 
 - If you know the corner, pick it first (↖ ↗ ↙ ↘) and tap **Find facecam automatically** again.
-- It may find nothing, or pick a box that isn't a facecam (such as a fixed game panel). Then use **Select facecam area**.
+- If it can't see a clear border, it makes a rough guess from face colours and tells you so. It may find nothing, or pick a box that isn't a facecam (such as a fixed game panel). Then drag the box or use **Select facecam area**.
 - Your facecam area is remembered for next videos with the same shape (for example the same recorder), so you don't need to select it every time.
 - **Facecam position in the clip** (picture-in-picture): top, bottom, left, centre or right. For the split layouts, choose gameplay top or facecam top in **Layout**.
 

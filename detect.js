@@ -17,64 +17,99 @@ export function findFacecam(frames, corner = 'auto') {
     }
     return { gx, gy };
   });
-  // an edge counts only if it is there in most frames (average of the weakest half)
   const keep = Math.max(2, Math.floor(frames.length / 2));
-  const vert = new Uint8Array(n), horiz = new Uint8Array(n), tmp = new Float32Array(frames.length);
-  for (const [out, key] of [[vert, 'gx'], [horiz, 'gy']])
+  const tmp = new Float32Array(frames.length);
+  // "persistent" edges: present in most frames (average of the weakest half is above th)
+  const persistent = (key, th) => {
+    const out = new Uint8Array(n);
     for (let i = 0; i < n; i++) {
       for (let k = 0; k < grads.length; k++) tmp[k] = grads[k][key][i];
       tmp.sort(); let s = 0; for (let k = 0; k < keep; k++) s += tmp[k];
-      out[i] = s / keep >= 22 ? 1 : 0;
+      out[i] = s / keep >= th ? 1 : 0;
     }
+    return out;
+  };
   // a border may be a pixel or two off, so an edge also counts if its neighbour has one
   const grow = (a, dx, dy) => { const b = new Uint8Array(n); for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) { const i = y * w + x; b[i] = a[i] | a[i - dx - dy * w] | a[i + dx + dy * w]; } return b; };
-  const V = grow(vert, 1, 0), H = grow(horiz, 0, 1);
-  // running sums: V down each column (for vertical sides), H along each row (for horizontal sides)
-  const cv = new Int32Array((w + 1) * (h + 1)), ch = new Int32Array((w + 1) * (h + 1));
-  const at = x => x; void at;
   const S = w + 1;
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    cv[(y + 1) * S + x] = cv[y * S + x] + V[y * w + x];   // column sums stored per x
-    ch[y * S + x + 1] = ch[y * S + x] + H[y * w + x];     // row sums stored per y
-  }
-  const vside = (x, y0, y1) => (cv[y1 * S + x] - cv[y0 * S + x]) / (y1 - y0);
-  const hside = (y, x0, x1) => (ch[y * S + x1] - ch[y * S + x0]) / (x1 - x0);
+  const skinAt = (data, i) => {
+    const r = data[i], g = data[i + 1], b = data[i + 2];
+    const cb = 128 - 0.1687 * r - 0.3313 * g + 0.5 * b, cr = 128 + 0.5 * r - 0.4187 * g - 0.0813 * b;
+    return cb > 77 && cb < 127 && cr > 133 && cr < 173;
+  };
   const skinFrac = (x0, y0, x1, y1) => {
     let c = 0, t = 0;
     for (const { data } of frames.filter((_, i) => i % 3 === 0))
-      for (let y = y0; y < y1; y += 2) for (let x = x0; x < x1; x += 2) {
-        const i = (y * w + x) * 4, r = data[i], g = data[i + 1], b = data[i + 2];
-        const cb = 128 - 0.1687 * r - 0.3313 * g + 0.5 * b, cr = 128 + 0.5 * r - 0.4187 * g - 0.0813 * b;
-        t++; if (cb > 77 && cb < 127 && cr > 133 && cr < 173) c++;
-      }
+      for (let y = y0; y < y1; y += 2) for (let x = x0; x < x1; x += 2) { t++; if (skinAt(data, (y * w + x) * 4)) c++; }
     return t ? c / t : 0;
   };
   const corners = corner === 'auto' ? ['tl', 'tr', 'bl', 'br'] : [corner];
-  let best = null;
-  for (const c of corners) {
-    for (let mx = 0; mx <= 12; mx += 1) for (let my = 0; my <= 12; my += 1)
-      for (let rw = Math.round(w * 0.12); rw <= w * 0.45; rw += 1) for (let rh = Math.round(h * 0.14); rh <= h * 0.5; rh += 1) {
-        const x0 = c.includes('l') ? mx : w - mx - rw, y0 = c.includes('t') ? my : h - my - rh, x1 = x0 + rw, y1 = y0 + rh;
-        if (x0 < 0 || y0 < 0 || x1 > w || y1 > h) continue;
-        const a = rw / rh; if (a < 1.1 || a > 2.1) continue;
-        // only sides that are not on the edge of the picture can show a border
-        const sides = [];
-        if (x0 > 2) sides.push(vside(x0, y0, y1)); if (x1 < w - 2) sides.push(vside(x1, y0, y1));
-        if (y0 > 2) sides.push(hside(y0, x0, x1)); if (y1 < h - 2) sides.push(hside(y1, x0, x1));
-        if (sides.length < 2) continue;
-        const weakest = Math.min(...sides), mean = sides.reduce((p, q) => p + q, 0) / sides.length;
-        const score = weakest * 0.7 + mean * 0.3;
-        if (score < 0.6) continue;
-        const total = score + 0.0004 * rw * rh / 100; // bigger wins a tie
-        if (!best || total > best.total) best = { total, score, x0, y0, x1, y1, corner: c };
-      }
+
+  // pass 1 finds clear borders; pass 2 accepts fainter ones if the inside has skin colours
+  for (const [th, minScore, needSkin] of [[22, 0.6, 0], [12, 0.5, 0.04], [8, 0.42, 0.08]]) {
+    const V = grow(persistent('gx', th), 1, 0), H = grow(persistent('gy', th), 0, 1);
+    const cv = new Int32Array(S * (h + 1)), ch = new Int32Array(S * (h + 1));
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      cv[(y + 1) * S + x] = cv[y * S + x] + V[y * w + x];
+      ch[y * S + x + 1] = ch[y * S + x] + H[y * w + x];
+    }
+    const vside = (x, y0, y1) => (cv[y1 * S + x] - cv[y0 * S + x]) / (y1 - y0);
+    const hside = (y, x0, x1) => (ch[y * S + x1] - ch[y * S + x0]) / (x1 - x0);
+    let best = null;
+    for (const c of corners)
+      for (let mx = 0; mx <= 24; mx += 2) for (let my = 0; my <= 24; my += 2)
+        for (let rw = Math.round(w * 0.1); rw <= w * 0.5; rw += 2) for (let rh = Math.round(h * 0.14); rh <= h * 0.55; rh += 2) {
+          const x0 = c.includes('l') ? mx : w - mx - rw, y0 = c.includes('t') ? my : h - my - rh, x1 = x0 + rw, y1 = y0 + rh;
+          if (x0 < 0 || y0 < 0 || x1 > w || y1 > h) continue;
+          const a = rw / rh; if (a < 0.85 || a > 2.2) continue;
+          const sides = [];
+          if (x0 > 2) sides.push(vside(x0, y0, y1)); if (x1 < w - 2) sides.push(vside(x1, y0, y1));
+          if (y0 > 2) sides.push(hside(y0, x0, x1)); if (y1 < h - 2) sides.push(hside(y1, x0, x1));
+          if (sides.length < 2) continue;
+          const weakest = Math.min(...sides), mean = sides.reduce((p, q) => p + q, 0) / sides.length;
+          const score = weakest * 0.7 + mean * 0.3;
+          if (score < minScore) continue;
+          const total = score + 0.0004 * rw * rh / 100;
+          if (!best || total > best.total) best = { total, score, x0, y0, x1, y1, corner: c };
+        }
+    if (!best) continue;
+    const skin = skinFrac(best.x0, best.y0, best.x1, best.y1);
+    if (skin < needSkin) continue;
+    return { rect: { x: best.x0 / w, y: best.y0 / h, w: (best.x1 - best.x0) / w, h: (best.y1 - best.y0) / h }, confidence: Math.min(1, best.score) * (th > 20 ? 1 : 0.7), skin, corner: best.corner };
   }
-  if (!best) return null;
-  const skin = skinFrac(best.x0, best.y0, best.x1, best.y1);
-  return {
-    rect: { x: best.x0 / w, y: best.y0 / h, w: (best.x1 - best.x0) / w, h: (best.y1 - best.y0) / h },
-    confidence: Math.min(1, best.score), skin, corner: best.corner
-  };
+
+  // no usable border: look for face-coloured areas that stay put in a corner and box them in
+  const CELL = 8, cw = Math.floor(w / CELL), chh = Math.floor(h / CELL);
+  const dens = new Float32Array(cw * chh);
+  for (const { data } of frames)
+    for (let cy = 0; cy < chh; cy++) for (let cx = 0; cx < cw; cx++) {
+      let c = 0;
+      for (let y = cy * CELL; y < cy * CELL + CELL; y += 2) for (let x = cx * CELL; x < cx * CELL + CELL; x += 2) if (skinAt(data, (y * w + x) * 4)) c++;
+      dens[cy * cw + cx] += c / 16 / frames.length;
+    }
+  let pick = null;
+  for (const c of corners) {
+    const xs = c.includes('l') ? [0, Math.floor(cw * 0.5)] : [Math.ceil(cw * 0.5), cw], ys = c.includes('t') ? [0, Math.floor(chh * 0.55)] : [Math.ceil(chh * 0.45), chh];
+    const seen = new Set(); let top = null;
+    for (let cy = ys[0]; cy < ys[1]; cy++) for (let cx = xs[0]; cx < xs[1]; cx++) {
+      if (dens[cy * cw + cx] < 0.3 || seen.has(cy * cw + cx)) continue;
+      const stack = [[cx, cy]], blob = { x0: cx, y0: cy, x1: cx, y1: cy, mass: 0 }; seen.add(cy * cw + cx);
+      while (stack.length) {
+        const [px, py] = stack.pop(); blob.mass += dens[py * cw + px];
+        blob.x0 = Math.min(blob.x0, px); blob.x1 = Math.max(blob.x1, px); blob.y0 = Math.min(blob.y0, py); blob.y1 = Math.max(blob.y1, py);
+        for (const [qx, qy] of [[px + 1, py], [px - 1, py], [px, py + 1], [px, py - 1]])
+          if (qx >= xs[0] && qx < xs[1] && qy >= ys[0] && qy < ys[1] && dens[qy * cw + qx] >= 0.3 && !seen.has(qy * cw + qx)) { seen.add(qy * cw + qx); stack.push([qx, qy]); }
+      }
+      if (!top || blob.mass > top.mass) top = blob;
+    }
+    if (top && top.mass >= 6 && (!pick || top.mass > pick.mass)) pick = { ...top, corner: c };
+  }
+  if (!pick) return null;
+  // a face fills roughly half of a facecam, so grow the box around it (4:3 shape, kept inside the picture)
+  const fx = (pick.x0 + pick.x1 + 1) / 2 * CELL, fy = (pick.y0 + pick.y1 + 1) / 2 * CELL;
+  let bw = Math.min(w * 0.45, Math.max((pick.x1 - pick.x0 + 1) * CELL * 2.0, w * 0.18)), bh = bw * 0.75;
+  const x0 = Math.max(0, Math.min(w - bw, fx - bw / 2)), y0 = Math.max(0, Math.min(h - bh, fy - bh / 2));
+  return { rect: { x: x0 / w, y: y0 / h, w: bw / w, h: bh / h }, confidence: 0.3, skin: 1, corner: pick.corner, guess: true };
 }
 
 // Reads a few still frames from the playing video element. The caller keeps its own position.
