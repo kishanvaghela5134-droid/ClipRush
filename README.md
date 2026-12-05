@@ -72,6 +72,15 @@ Set a start time, then tap **Quick Edit**. It opens as its own page. Pick a tool
 
 Edits stay on for further clips from the same video until you tap **Remove these edits**. Tap **Create Clip** to export them. Speed changes, adding another video and transitions are not included. The preview may pause briefly where a part was removed. Sound can differ from the picture by about a hundredth of a second at a join, and a faint click is possible there.
 
+## Facecam
+
+Choose any layout except **Full gameplay** and ClipRush looks for your facecam by itself. It checks nine still frames for a box in a corner whose border stays put while the game changes, then shows the box on the picture. This is a guess, not AI, so always check the box and drag its edges if needed.
+
+- If you know the corner, pick it first (↖ ↗ ↙ ↘) and tap **Find facecam automatically** again.
+- It may find nothing, or pick a box that isn't a facecam (such as a fixed game panel). Then use **Select facecam area**.
+- Your facecam area is remembered for next videos with the same shape (for example the same recorder), so you don't need to select it every time.
+- **Facecam position in the clip** (picture-in-picture): top, bottom, left, centre or right. For the split layouts, choose gameplay top or facecam top in **Layout**.
+
 ## Two export modes
 
 | | Fast mode | Real-time mode |
@@ -101,4 +110,4 @@ Edits stay on for further clips from the same video until you tap **Remove these
 
 ## Files
 
-`index.html`, `styles.css`, `app.js` (screens), `compose.js` (timestamps, crop, layouts, captions), `edit.js` (Quick Edit), `export.js` and `export-worker.js` (the two export modes), `mp4.js` (MP4 reader and writer), `sw.js`, `manifest.webmanifest`, `icon-192.png`, `icon-512.png`.
+`index.html`, `styles.css`, `app.js` (screens), `compose.js` (timestamps, crop, layouts, captions), `edit.js` (Quick Edit), `detect.js` (finds the facecam), `export.js` and `export-worker.js` (the two export modes), `mp4.js` (MP4 reader and writer), `sw.js`, `manifest.webmanifest`, `icon-192.png`, `icon-512.png`.

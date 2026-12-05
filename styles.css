@@ -113,6 +113,8 @@ output{color:var(--text);font-weight:650;font-variant-numeric:tabular-nums}
 #qeTexts .row button{flex:1;align-self:auto}
 /* Quick Edit is its own page: the main screens are taken out of view.
    The player stays rendered (invisible) so the preview keeps getting frames. */
+.corners{display:grid;grid-template-columns:repeat(3,1fr)}
+.corners button{padding:10px 2px;font-size:13px}
 body.editing{padding-bottom:calc(76px + env(safe-area-inset-bottom));overflow:visible} /* lets the preview stay on top while scrolling */
 body.editing>header,body.editing>nav{display:none}
 body.editing>main{position:fixed;inset:0;overflow:hidden;opacity:0;pointer-events:none;z-index:-1}

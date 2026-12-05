@@ -1,3 +1,4 @@
+import { findFacecam, sampleFrames } from './detect.js';
 import { parseTime, formatTime, defaultLook, outputSize, upscaleFactor, drawFrame, panes, place, colorFilter, keptRanges, totalLength } from './compose.js';
 import { analyze, exportInBackground, exportRealtime } from './export.js';
 import { setupQuickEdit } from './edit.js';
@@ -31,7 +32,8 @@ const mb = n => n >= 1e6 ? (n / 1e6).toFixed(1) + ' MB' : Math.max(1, Math.round
 
 quickEdit = setupQuickEdit({
   state, player, preview, selection: () => selection(), refresh: () => refresh(), requestDraw: () => requestDraw(),
-  openCrop: key => openCrop(key), closeCrop: () => closeCrop(), create: () => createClip(false), maxSeconds: MAX_CLIP_SECONDS
+  openCrop: key => openCrop(key), findCam: el => findCam(el), camKnown: () => state.camSet,
+  openCrop2: key => openCrop(key), closeCrop: () => closeCrop(), create: () => createClip(false), maxSeconds: MAX_CLIP_SECONDS
 });
 
 /* ---------- navigation ---------- */
@@ -100,6 +102,7 @@ async function openVideo(blob, name) {
   const captions = state.look.captions;
   state.look = defaultLook(); state.look.captions = captions; captions.items = []; renderCaptions();
   state.cropKey = null; $('cropper').hidden = true; state.previewEnd = null;
+  loadSavedCam();
   say($('sourceMsg'), '');
   say($('createMsg'), ''); $('fallbackBtn').hidden = true; $('result').hidden = true;
   $('editor').hidden = false;
@@ -479,7 +482,8 @@ function syncLook() {
   const split = l.layout.startsWith('split'), cam = l.layout !== 'full';
   $('splitBox').hidden = !split; $('pipBox').hidden = l.layout !== 'pip'; $('cropCam').hidden = !cam;
   $('dragHint').textContent = l.layout === 'pip' ? 'Drag the facecam or the video on the preview to move it.' : 'Drag on the preview to move the video.';
-  setSeg('framingSeg', l.framing);
+  setSeg('framingSeg', l.framing); paintCam(); setSeg('pipCornerSeg', l.pip.corner || '');
+  $('camBox').hidden = !cam;
   paintPosition();
 }
 // Percentages for the position sliders. A direction with no spare room can't be moved.
@@ -500,11 +504,54 @@ function paintPosition() {
   }
   say($('posHint'), stuck.length ? `The video already fits exactly, so it can't move ${stuck.join(' or ')}. Make the video size bigger than 100% (or smaller) to move it.` : '', 'warn');
 }
+// the facecam area is remembered, so the next video from the same recorder needs no selecting
+const CAM_KEY = 'cliprush.cam';
+function saveCam() {
+  if (!player.videoWidth || !state.camSet) return;
+  try { localStorage.setItem(CAM_KEY, JSON.stringify({ rect: state.look.camRect, ratio: player.videoWidth / player.videoHeight, corner: camCorner })); } catch {}
+}
+let camCorner = 'auto';
+function loadSavedCam() {
+  state.camSet = false; camCorner = 'auto';
+  try {
+    const s = JSON.parse(localStorage.getItem(CAM_KEY));
+    if (s && Math.abs(s.ratio - player.videoWidth / player.videoHeight) < 0.02) {
+      state.look.camRect = s.rect; state.camSet = 'saved'; camCorner = s.corner || 'auto';
+    }
+  } catch {}
+}
+async function findCam(msgEl) {
+  if (state.busy || !player.videoWidth) return;
+  const msg = msgEl instanceof Element ? msgEl : $('camMsg'), btn = $('camFind'), was = player.currentTime;
+  btn.disabled = true; say(msg, 'Looking for the facecam…', '');
+  player.pause();
+  try {
+    const found = findFacecam(await sampleFrames(player), camCorner);
+    player.currentTime = was;
+    if (!found) {
+      say(msg, 'No facecam was found. Tap "Select facecam area" and draw it yourself. If you know the corner, pick it above and try again.', 'warn');
+    } else {
+      state.look.camRect = found.rect; state.camSet = 'found';
+      if (camCorner === 'auto') camCorner = found.corner;
+      say(msg, found.confidence >= 0.8 && found.skin > 0.03 ? 'Facecam found. Check the box on the picture and adjust it if needed.' : 'A possible facecam was found. Please check the box on the picture and adjust it.', found.confidence >= 0.8 ? '' : 'warn');
+      saveCam(); syncLook(); refresh(); openCrop('camRect');
+    }
+  } catch (e) { say(msg, 'The facecam could not be searched for on this video. Select it manually.', 'error'); }
+  btn.disabled = false;
+}
+$('camFind').onclick = () => findCam();
+$('camCornerSeg').onclick = e => { const b = e.target.closest('button'); if (b) { camCorner = b.dataset.v; paintCam(); } };
+function paintCam() { setSeg('camCornerSeg', camCorner); }
+$('pipCornerSeg').onclick = e => { const b = e.target.closest('button'); if (b) { state.look.pip.corner = b.dataset.v; syncLook(); refresh(); } };
 $('layoutSel').onchange = e => {
   state.look.layout = e.target.value;
   if (e.target.value === 'full' && state.cropKey === 'camRect') closeCrop();
   syncLook(); refresh();
-  if (e.target.value !== 'full') openCrop('camRect');
+  if (e.target.value !== 'full') {
+    // use the saved area, or look for the facecam; the person can always adjust it
+    if (state.camSet) { say($('camMsg'), state.camSet === 'saved' ? 'Using your saved facecam area. Adjust it if it is not right.' : '', ''); openCrop('camRect'); }
+    else findCam();
+  }
 };
 const slider = (id, fn) => $(id).addEventListener('input', e => { fn(Number(e.target.value)); syncLook(); refresh(); });
 slider('zoom', v => state.look.zoom = v);
@@ -558,6 +605,7 @@ preview.addEventListener('pointermove', e => {
     drag.text.x = clamp(drag.tx + dx / preview.width, 0.05, 0.95);
     drag.text.y = clamp(drag.ty + dy / preview.height, 0.05, 0.95);
   } else if (drag.cam) {
+    l.pip.corner = null;
     l.pip.x = clamp(drag.cx + dx / preview.width, 0, 1);
     l.pip.y = clamp(drag.cy + dy / preview.height, 0, 1);
   } else {
@@ -583,8 +631,8 @@ function paintCrop() {
 }
 $('cropGame').onclick = () => openCrop('gameRect');
 $('cropCam').onclick = () => openCrop('camRect');
-$('cropDone').onclick = closeCrop;
-$('cropReset').onclick = () => { state.look[state.cropKey] = { ...defaultLook()[state.cropKey] }; paintCrop(); refresh(); };
+$('cropDone').onclick = () => { if (state.cropKey === 'camRect') { state.camSet = 'set'; saveCam(); } closeCrop(); };
+$('cropReset').onclick = () => { if (state.cropKey === 'camRect') state.camSet = false; state.look[state.cropKey] = { ...defaultLook()[state.cropKey] }; paintCrop(); refresh(); };
 let cdrag = null;
 $('cropRect').addEventListener('pointerdown', e => {
   if (state.busy) return;
@@ -605,7 +653,7 @@ $('cropRect').addEventListener('pointermove', e => {
   state.look[state.cropKey] = { x, y, w, h };
   paintCrop(); refresh();
 });
-['pointerup', 'pointercancel'].forEach(ev => $('cropRect').addEventListener(ev, () => cdrag = null));
+['pointerup', 'pointercancel'].forEach(ev => $('cropRect').addEventListener(ev, () => { if (cdrag && state.cropKey === 'camRect') { state.camSet = 'set'; saveCam(); } cdrag = null; }));
 
 /* ---------- captions ---------- */
 function renderCaptions() {
@@ -664,6 +712,7 @@ function probe(blob) {
 }
 
 async function createClip(forceRealtime = false) {
+  if (state.look.layout !== 'full' && state.camSet) saveCam();
   const { start, duration, requested, error } = selection();
   if (state.busy || error || !state.engine) return refresh();
   const look = structuredClone(state.look);

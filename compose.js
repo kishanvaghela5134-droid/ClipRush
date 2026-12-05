@@ -30,7 +30,7 @@ const even = n => Math.max(2, Math.round(n / 2) * 2);
 export const defaultLook = () => ({
   layout: 'full', framing: 'fill', zoom: 1, posX: 0.5, posY: 0.5,
   gameRect: { ...FULL }, camRect: { x: 0.02, y: 0.62, w: 0.26, h: 0.35 },
-  camShare: 0.35, pip: { x: 0.76, y: 0.16, size: 0.4 },
+  camShare: 0.35, pip: { x: 0.76, y: 0.16, size: 0.4, corner: 'tr' },
   captions: { on: false, items: [], size: 1, position: 'bottom' },
   // Quick Edit
   color: { brightness: 1, contrast: 1, saturation: 1 },
@@ -87,6 +87,8 @@ export function panes(look, W, H, sw, sh) {
     const c = pixels(look.camRect, sw, sh);
     let w = W * look.pip.size, h = w * c.h / c.w;
     const k = Math.min(1, (H * 0.9) / h); w *= k; h *= k;
+    const cn = look.pip.corner, m = Math.min(W, H) * 0.04;
+    if (cn) return { game: whole, cam: { x: cn.includes('l') ? m : cn.includes('r') ? W - w - m : (W - w) / 2, y: cn.includes('t') ? m : H - h - m, w, h } };
     return { game: whole, cam: { x: clamp(look.pip.x * W - w / 2, 0, W - w), y: clamp(look.pip.y * H - h / 2, 0, H - h), w, h } };
   }
   return { game: whole, cam: null };

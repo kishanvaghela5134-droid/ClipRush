@@ -348,6 +348,7 @@ export function setupQuickEdit(app) {
     player.play().catch(() => {});
     window.scrollTo(0, 0);
   };
+  $('qeFind').onclick = () => app.findCam($('qeCamMsg'));
   $('qeCam').onclick = () => { player.pause(); app.openCrop('camRect'); cropper.scrollIntoView({ block: 'end', behavior: 'smooth' }); };
 
   /* ----- screen ----- */
@@ -356,6 +357,7 @@ export function setupQuickEdit(app) {
     tab = b.dataset.v;
     if (tab !== 'zoom') app.closeCrop();
     splitSay(''); paint(); window.scrollTo(0, 0);
+    if (tab === 'zoom' && !app.camKnown()) app.findCam($('qeCamMsg'));
   };
   function paintTimeline() {
     const c = clip(); if (!c) return;
