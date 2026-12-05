@@ -2,6 +2,7 @@
 // place while the game behind it changes. This is a guess from a few still frames, not AI, and
 // the person always confirms or adjusts the result.
 const W = 320;
+const FW = 960; // width used when tightening the box
 
 // frames: array of {data: RGBA Uint8ClampedArray, w, h}. corner: 'auto' | 'tl' | 'tr' | 'bl' | 'br'
 export function findFacecam(frames, corner = 'auto') {
@@ -113,7 +114,7 @@ export function findFacecam(frames, corner = 'auto') {
 }
 
 // Reads a few still frames from the playing video element. The caller keeps its own position.
-export async function sampleFrames(video, count = 9) {
+export async function sampleFrames(video, count = 9, W = 320) {
   const d = video.duration, h = Math.max(2, Math.round(W * video.videoHeight / video.videoWidth));
   const cv = document.createElement('canvas'); cv.width = W; cv.height = h;
   const ctx = cv.getContext('2d', { willReadFrequently: true }), frames = [];
@@ -129,3 +130,59 @@ export async function sampleFrames(video, count = 9) {
   }
   return frames;
 }
+
+// Moves each side of a found box onto the inside of the facecam's border, so the box holds only
+// the camera picture. Works on bigger frames than the search. A side with no clear edge stays put.
+export function tightenRect(frames, rect) {
+  const { w, h } = frames[0], n = w * h, keep = Math.max(2, Math.floor(frames.length / 2));
+  const x0 = Math.max(1, Math.floor((rect.x - 0.05) * w)), x1 = Math.min(w - 2, Math.ceil((rect.x + rect.w + 0.05) * w));
+  const y0 = Math.max(1, Math.floor((rect.y - 0.05) * h)), y1 = Math.min(h - 2, Math.ceil((rect.y + rect.h + 0.05) * h));
+  const gx = new Uint8Array(n), gy = new Uint8Array(n), tx = new Float32Array(frames.length), ty = new Float32Array(frames.length);
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+    const i = y * w + x;
+    frames.forEach(({ data }, k) => {
+      const d = (a, b) => Math.max(Math.abs(data[a * 4] - data[b * 4]), Math.abs(data[a * 4 + 1] - data[b * 4 + 1]), Math.abs(data[a * 4 + 2] - data[b * 4 + 2]));
+      tx[k] = d(i + 1, i - 1); ty[k] = d(i + w, i - w);
+    });
+    tx.sort(); ty.sort();
+    let sx = 0, sy = 0; for (let k = 0; k < keep; k++) { sx += tx[k]; sy += ty[k]; }
+    gx[i] = sx / keep >= 22 ? 1 : 0; gy[i] = sy / keep >= 22 ? 1 : 0;
+  }
+  // groups of neighbouring positions that have an edge along most of the side
+  const groups = (cover, lo, hi) => {
+    const out = []; let g = null;
+    for (let p = lo; p <= hi; p++) {
+      if (cover(p) >= 0.6) { if (g && p - g.b <= 1) g.b = p; else out.push(g = { a: p, b: p }); }
+    }
+    return out;
+  };
+  const along = (xa, xb, ya, yb, edge) => p => { // share of the side that has an edge at position p
+    let c = 0, t = 0;
+    for (let y = ya; y <= yb; y++) for (let x = xa; x <= xb; x++) { t++; if (edge(p, x, y)) c++; }
+    return t ? c / t : 0;
+  };
+  const px = rect.x * w, py = rect.y * h, pw = rect.w * w, ph = rect.h * h, win = 0.03 * w, thick = 0.012 * w;
+  const sy0 = Math.round(py + ph * 0.2), sy1 = Math.round(py + ph * 0.8), sx0 = Math.round(px + pw * 0.2), sx1 = Math.round(px + pw * 0.8);
+  const vedge = (p, x, y) => gx[y * w + p - 0 + 0 * x], hedge = (p, x, y) => gy[(p) * w + x + 0 * y];
+  // innermost edge of a border starting at the outermost edge near the side
+  const side = (list, towardsInside) => {
+    if (!list.length) return null;
+    const ordered = towardsInside > 0 ? list : [...list].reverse(); // outermost first
+    let last = ordered[0];
+    for (const g of ordered.slice(1)) { const gap = towardsInside > 0 ? g.a - last.b : last.a - g.b; if (gap <= thick) last = g; else break; }
+    return towardsInside > 0 ? last.b + 1 : last.a - 1; // first picture pixel inside the border
+  };
+  const clampP = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const L = side(groups(along(0, 0, sy0, sy1, vedge), Math.round(px - win), Math.round(px + win)), 1);
+  const R = side(groups(along(0, 0, sy0, sy1, vedge), Math.round(px + pw - win), Math.round(px + pw + win)), -1);
+  const T = side(groups(along(sx0, sx1, 0, 0, hedge), Math.round(py - win), Math.round(py + win)), 1);
+  const B = side(groups(along(sx0, sx1, 0, 0, hedge), Math.round(py + ph - win), Math.round(py + ph + win)), -1);
+  // a side that touches the edge of the picture has no border to tighten to
+  const flush = 0.015;
+  const l = rect.x < flush ? 0 : L ?? px, r = rect.x + rect.w > 1 - flush ? w : R ?? px + pw;
+  const t = rect.y < flush ? 0 : T ?? py, b = rect.y + rect.h > 1 - flush ? h : B ?? py + ph;
+  if (r - l < pw * 0.6 || b - t < ph * 0.6) return rect; // something odd, keep the search result
+  const out = { x: clampP(l, 0, w) / w, y: clampP(t, 0, h) / h, w: (r - l) / w, h: (b - t) / h };
+  return out;
+}
+export const tightenWidth = FW;

@@ -1,5 +1,5 @@
 // Network first (so updates arrive), cached copy when offline.
-const CACHE = 'cliprush-v6';
+const CACHE = 'cliprush-v7';
 const FILES = ['./', 'index.html', 'styles.css', 'app.js', 'compose.js', 'detect.js', 'mp4.js', 'export.js', 'export-worker.js', 'edit.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(

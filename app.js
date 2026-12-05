@@ -1,4 +1,4 @@
-import { findFacecam, sampleFrames } from './detect.js';
+import { findFacecam, sampleFrames, tightenRect, tightenWidth } from './detect.js';
 import { parseTime, formatTime, defaultLook, outputSize, upscaleFactor, drawFrame, panes, place, colorFilter, keptRanges, totalLength } from './compose.js';
 import { analyze, exportInBackground, exportRealtime } from './export.js';
 import { setupQuickEdit } from './edit.js';
@@ -531,6 +531,10 @@ async function findCam(msgEl) {
     if (!found) {
       say(msg, 'No facecam was found. Tap "Select facecam area" and draw it yourself. If you know the corner, pick it above and try again.', 'warn');
     } else {
+      if (!found.guess) { // fit the box to the inside of the facecam's border
+        try { found.rect = tightenRect(await sampleFrames(player, 7, tightenWidth), found.rect); } catch {}
+        player.currentTime = was;
+      }
       state.look.camRect = found.rect; state.camSet = found.guess ? 'guess' : 'found';
       if (camCorner === 'auto') camCorner = found.corner;
       say(msg, found.guess ? 'No clear facecam border was seen, so this box is a rough guess from face colours. Please drag it to fit your facecam.'
