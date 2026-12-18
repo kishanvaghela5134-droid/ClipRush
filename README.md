@@ -32,9 +32,11 @@ The file must be the same, untrimmed video, or the times won't line up. Don't do
 ## Update your live app
 
 1. Extract the new zip into a new folder.
-2. Open your existing repository (don't create a new one). Tap **Add file** > **Upload files** and select **all** the extracted files. Make sure `export-worker.js` and `edit.js` are included.
+2. Open your existing repository (don't create a new one). Tap **Add file** > **Upload files** and select **all** the extracted files. Make sure `export-worker.js`, `edit.js` and `detect.js` are included.
 3. Tap **Commit changes**. Files with the same name are replaced. Pages settings and your link stay the same.
-4. Wait a few minutes, then close ClipRush fully and open it again while online. If you don't see the **Split** tool in Quick Edit, reload once more.
+4. Wait a few minutes, then close ClipRush fully and open it again while online. Settings shows your app version (this one is **8**).
+
+**From version 8 on:** after you upload a newer version, the app shows a green bar with a **Reload** button the next time you open it online. You can also tap **Settings > Check for a new version**. The upload to GitHub is still manual; the app cannot upload files by itself. Updating from an older version to 8 must be done by hand, because the old app has no update bar. If the new features don't show, close and open the app once more.
 
 On another web host, upload all the files into the same folder as before.
 
@@ -81,6 +83,12 @@ Choose any layout except **Full gameplay** and ClipRush looks for your facecam b
 - If it can't see a clear border, it makes a rough guess from face colours and tells you so. It may find nothing, or pick a box that isn't a facecam (such as a fixed game panel). Then drag the box or use **Select facecam area**.
 - Your facecam area is remembered for next videos with the same shape (for example the same recorder), so you don't need to select it every time.
 - **Facecam position in the clip** (picture-in-picture): top, bottom, left, centre or right. For the split layouts, choose gameplay top or facecam top in **Layout**.
+
+## Presets, batch and time left
+
+- **Presets:** set format, quality, duration and layout, type a name, tap Save. Tap a preset chip to apply it. Presets stay on this phone.
+- **Batch:** add several start times (or all your YouTube marks), then tap the run button. Each clip uses the current format, duration, layout and look and downloads by itself. Splits, zooms and removed parts are not applied in batch. Chrome may ask permission to download multiple files.
+- **Time left:** the progress line shows about how long the clip will take. It is an estimate.
 
 ## Two export modes
 

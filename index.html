@@ -12,6 +12,7 @@
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
+<div id="updateBar" role="status" hidden><span id="updateText">A new version of ClipRush is ready.</span><button id="updateBtn" class="small primary">Reload</button></div>
 <header>
   <img src="icon-192.png" alt="" width="30" height="30">
   <h1>Clip<span>Rush</span></h1>
@@ -196,6 +197,24 @@
     </div>
     </fieldset>
 
+    <details class="card" id="presetCard">
+      <summary>Presets (saved settings)</summary>
+      <p class="hint">A preset remembers the shape, quality, length and layout. Tap one to use it again.</p>
+      <div id="presetList" class="chips"></div>
+      <p id="presetEmpty" class="hint">No presets yet.</p>
+      <div class="row"><input id="presetName" type="text" maxlength="24" placeholder="Name, for example Shorts facecam top" aria-label="Preset name"><button id="presetSave" class="fixed">Save</button></div>
+      <p id="presetMsg" class="msg" role="status" hidden></p>
+    </details>
+
+    <details class="card" id="batchCard">
+      <summary>Clip many moments at once (batch)</summary>
+      <p class="hint">Add several start times. ClipRush makes one clip for each, with the same length and settings. Edits that belong to one moment (split, zoom, removed parts) are not used.</p>
+      <div class="row"><button id="batchAdd">＋ Add this start time</button><button id="batchMarks" hidden>＋ Add all YouTube marks</button></div>
+      <div id="batchList" class="chips"></div>
+      <button id="batchRun" class="primary" disabled>Create all</button>
+      <p id="batchMsg" class="msg" role="status" hidden></p>
+    </details>
+
     <div class="card">
       <button id="editBtn" class="accent">✎ Quick Edit (trim, split, text, position)</button>
       <p id="editSummary" class="hint center"></p>
@@ -241,6 +260,10 @@
     <select id="setQuality"><option value="720">720p</option><option value="1080">1080p Full HD</option><option value="original">Original</option></select>
     <label class="switch"><span>Captions on by default</span><input id="setCaptions" type="checkbox"><i></i></label>
     <p id="setMsg" class="hint">Changes save automatically and apply right away.</p>
+    <h2>App version</h2>
+    <p class="hint" id="versionText"></p>
+    <button id="updateCheck">Check for a new version</button>
+    <p id="updateMsg" class="msg" role="status" hidden></p>
     <button id="clearBtn" class="danger">Clear local data</button>
   </div>
 </section>
@@ -254,6 +277,7 @@
     <p>Instagram: <a href="https://www.instagram.com/irushspidey/" target="_blank" rel="noopener">@irushspidey</a></p>
     <p class="hint">No watermark. No AI. Your videos are processed on your phone and are not uploaded anywhere.</p>
     <p class="hint">Only clip videos you own or have permission to use.</p>
+    <p class="hint" id="aboutVersion"></p>
   </div>
 </section>
 </main>

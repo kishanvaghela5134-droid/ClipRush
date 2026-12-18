@@ -123,3 +123,10 @@ body.editing>main{position:fixed;inset:0;overflow:hidden;opacity:0;pointer-event
 #qe.typing .qe-transport,#qe.typing #qeTrack{display:none}
 @media (max-height:560px){.qe-top{position:static}#qeStage #preview{max-height:50vh}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;transform:none!important}}
+
+#updateBar{position:sticky;top:0;z-index:30;display:flex;gap:10px;align-items:center;justify-content:space-between;padding:10px 14px;background:#16301f;border-bottom:1px solid #2f7d4b;color:#d8ffe6;font-size:14px}
+#updateBar[hidden]{display:none}
+#presetCard .chips,#batchCard .chips{display:flex;flex-wrap:wrap;gap:6px}
+.chips .chip{display:inline-flex;align-items:center;gap:4px}
+#presetName{flex:1;min-width:0}
+details.card>summary{cursor:pointer;font-weight:650}

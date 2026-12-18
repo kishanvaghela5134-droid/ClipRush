@@ -75,6 +75,7 @@ async function openVideo(blob, name) {
   if (state.busy) return;
   quickEdit.close();
   closeYouTube();
+  batch = []; say($('batchMsg'), '');
   const id = ++state.loadId;
   say($('sourceMsg'), 'Opening video…');
   $('editor').hidden = true;
@@ -346,6 +347,7 @@ onSeg('framingSeg', v => state.look.framing = v);
 
 function refresh() {
   paintMarks();
+  if (batch) paintBatch();
   const { start, duration, error, note: endNote } = selection();
   let note = endNote, length = duration;
   if (!error) {
@@ -719,7 +721,7 @@ function probe(blob) {
 async function createClip(forceRealtime = false) {
   if (state.look.layout !== 'full' && state.camSet) saveCam();
   const { start, duration, requested, error } = selection();
-  if (state.busy || error || !state.engine) return refresh();
+  if (state.busy || error || !state.engine) return refresh(), false;
   const look = structuredClone(state.look);
   look.clipStart = start;
   if (look.captions.on) {
@@ -745,9 +747,12 @@ async function createClip(forceRealtime = false) {
   let lock = null;
   try { lock = await navigator.wakeLock?.request('screen'); } catch { /* optional */ }
   const began = performance.now();
+  let ok = false;
   const onProgress = f => {
     f = clamp(f, 0, 1); $('bar').value = f;
-    $('progressText').textContent = `${Math.round(f * 100)}% · ${mode === 'fast' ? 'processing' : 'recording in real time'} — keep this screen open`;
+    const spent = (performance.now() - began) / 1000, left = f > 0.05 && f < 0.995 ? spent * (1 - f) / f : null;
+    const eta = left === null ? '' : left < 60 ? ` · about ${Math.max(1, Math.round(left))} sec left` : ` · about ${Math.round(left / 60)} min left`;
+    $('progressText').textContent = `${Math.round(f * 100)}% · ${mode === 'fast' ? 'processing' : 'recording in real time'}${eta} — keep this screen open`;
   };
   try {
     const args = { start, duration, look, size, onProgress, signal: state.abort.signal };
@@ -769,6 +774,7 @@ async function createClip(forceRealtime = false) {
     triggerDownload();
     const saved = await saveClip(clip);
     if (!saved) $('dlNote').textContent += ' There wasn\'t room to keep it in My Clips, so download it before leaving this page.';
+    ok = true;
   } catch (e) {
     if (e.name === 'AbortError') say($('createMsg'), 'Cancelled. No file was created.');
     else {
@@ -783,6 +789,7 @@ async function createClip(forceRealtime = false) {
     state.abort = null;
     setBusy(false);
   }
+  return ok;
 }
 $('createBtn').onclick = () => createClip(false);
 $('fallbackBtn').onclick = () => createClip(true);
@@ -826,6 +833,99 @@ $('nextBtn').onclick = () => {
   if (next < state.duration - 1) { $('startInput').value = formatTime(next); jumpToStart(); }
   refresh();
   $('startInput').scrollIntoView({ behavior: 'smooth', block: 'center' });
+};
+
+/* ---------- presets ---------- */
+const PRESET_KEY = 'cliprush.presets';
+let presets = [];
+try { presets = JSON.parse(localStorage.getItem(PRESET_KEY)) || []; if (!Array.isArray(presets)) presets = []; } catch { presets = []; }
+const savePresets = () => { try { localStorage.setItem(PRESET_KEY, JSON.stringify(presets)); return true; } catch { return false; } };
+function paintPresets() {
+  $('presetEmpty').hidden = presets.length > 0;
+  $('presetList').replaceChildren(...presets.map((p, i) => {
+    const wrap = document.createElement('span'); wrap.className = 'chip';
+    const use = document.createElement('button'); use.className = 'small'; use.textContent = p.name;
+    use.onclick = () => applyPreset(p);
+    const del = document.createElement('button'); del.className = 'small ghost'; del.textContent = '✕'; del.setAttribute('aria-label', `Delete preset ${p.name}`);
+    del.onclick = () => { presets.splice(i, 1); savePresets(); paintPresets(); };
+    wrap.append(use, del); return wrap;
+  }));
+}
+$('presetSave').onclick = () => {
+  const name = $('presetName').value.trim();
+  if (!name) return say($('presetMsg'), 'Type a name for the preset first.', 'warn');
+  const l = state.look;
+  const preset = {
+    name, format: state.format, quality: state.quality, duration: state.durationChoice, custom: $('customInput').value,
+    look: structuredClone({ layout: l.layout, framing: l.framing, zoom: l.zoom, posX: l.posX, posY: l.posY, camShare: l.camShare, pip: l.pip, color: l.color })
+  };
+  const at = presets.findIndex(p => p.name.toLowerCase() === name.toLowerCase());
+  if (at >= 0) presets[at] = preset; else presets.push(preset);
+  if (presets.length > 12) presets.shift();
+  say($('presetMsg'), savePresets() ? `Saved "${name}".` : 'This browser blocked saving, so the preset lasts until you close the app.', savePresets() ? '' : 'warn');
+  $('presetName').value = ''; paintPresets();
+};
+function applyPreset(p) {
+  if (state.busy) return;
+  const click = (seg, v) => document.querySelector(`#${seg} [data-v="${v}"]`)?.click();
+  click('formatSeg', p.format); click('qualitySeg', p.quality); click('durationSeg', p.duration);
+  if (p.duration === 'custom') { $('customInput').value = p.custom; }
+  Object.assign(state.look, structuredClone(p.look));
+  syncLook(); refresh();
+  if (p.look.layout !== 'full' && !state.camSet && player.videoWidth) findCam();
+  else if (p.look.layout !== 'full') openCrop('camRect');
+  say($('presetMsg'), `Using "${p.name}".`);
+}
+paintPresets();
+
+/* ---------- batch ---------- */
+var batch = [];
+function paintBatch() {
+  const ready = !!state.engine;
+  $('batchList').replaceChildren(...batch.map((t, i) => {
+    const wrap = document.createElement('span'); wrap.className = 'chip';
+    const go = document.createElement('button'); go.className = 'small'; go.textContent = formatTime(t);
+    go.onclick = () => { $('startInput').value = formatTime(t); jumpToStart(); refresh(); };
+    const del = document.createElement('button'); del.className = 'small ghost'; del.textContent = '✕'; del.setAttribute('aria-label', `Remove ${formatTime(t)}`);
+    del.onclick = () => { batch.splice(i, 1); paintBatch(); };
+    wrap.append(go, del); return wrap;
+  }));
+  $('batchRun').textContent = batch.length ? `Create all (${batch.length} clips)` : 'Create all';
+  $('batchRun').disabled = !batch.length || !ready || state.busy;
+  $('batchAdd').disabled = state.busy;
+  const marked = marks.videos[marks.current]?.times || [];
+  $('batchMarks').hidden = !marked.length;
+}
+function addBatch(t) {
+  if (!(t >= 0) || batch.some(x => Math.abs(x - t) < 0.5)) return false;
+  batch.push(t); batch.sort((a, b) => a - b); return true;
+}
+$('batchAdd').onclick = () => {
+  const { start, error } = selection();
+  if (error) return say($('batchMsg'), 'Set a valid start time first.', 'warn');
+  say($('batchMsg'), addBatch(start) ? '' : 'That start time is already in the list.', 'warn'); paintBatch();
+};
+$('batchMarks').onclick = () => {
+  let n = 0; for (const t of marks.videos[marks.current]?.times || []) if (addBatch(t)) n++;
+  say($('batchMsg'), n ? `Added ${n} marked times.` : 'These times are already in the list.'); paintBatch();
+};
+$('batchRun').onclick = async () => {
+  if (state.busy || !batch.length) return;
+  const kept = { zooms: state.look.zooms, splits: state.look.splits, cuts: state.look.cuts };
+  state.look.zooms = []; state.look.splits = []; state.look.cuts = [];
+  const list = [...batch], keepStart = $('startInput').value;
+  let done = 0;
+  try {
+    for (const t of list) {
+      say($('batchMsg'), `Making clip ${done + 1} of ${list.length}…`);
+      $('startInput').value = formatTime(t);
+      if (!await createClip(false)) { say($('batchMsg'), `Stopped at clip ${done + 1} of ${list.length}. ${done} clip${done === 1 ? ' is' : 's are'} done and saved in My Clips.`, 'warn'); return; }
+      done++; batch = batch.filter(x => x !== t); paintBatch();
+    }
+    say($('batchMsg'), `All ${done} clips are done. They are in your Downloads and My Clips. If some are missing, allow multiple downloads when Chrome asks.`);
+  } finally {
+    Object.assign(state.look, kept); $('startInput').value = keepStart; refresh(); paintBatch();
+  }
 };
 
 /* ---------- My Clips (IndexedDB) ---------- */
@@ -919,7 +1019,32 @@ let installEvent = null;
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvent = e; $('installBtn').hidden = false; });
 $('installBtn').onclick = async () => { if (!installEvent) return; installEvent.prompt(); await installEvent.userChoice; installEvent = null; $('installBtn').hidden = true; };
 window.addEventListener('appinstalled', () => $('installBtn').hidden = true);
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+/* ---------- app updates ---------- */
+const APP_VERSION = '8';
+$('versionText').textContent = $('aboutVersion').textContent = `ClipRush version ${APP_VERSION}`;
+let swReg = null;
+const updateReady = () => !$('updateBar').hidden;
+if ('serviceWorker' in navigator) {
+  // a new copy taking over a page that was already open means an update arrived
+  const controlled = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (controlled) $('updateBar').hidden = false; });
+  navigator.serviceWorker.register('sw.js').then(reg => {
+    swReg = reg; reg.update().catch(() => {});
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
+  }).catch(() => {});
+}
+$('updateBtn').onclick = () => {
+  if (state.busy) { $('updateText').textContent = 'Finish or cancel the clip first, then tap Reload.'; return; }
+  location.reload();
+};
+$('updateCheck').onclick = async () => {
+  const msg = $('updateMsg');
+  if (!swReg) return say(msg, 'Update checks need the installed web app. Open ClipRush from its https:// address.', 'warn');
+  say(msg, 'Checking…');
+  try { await swReg.update(); } catch { return say(msg, 'Could not check. Are you online?', 'warn'); }
+  await new Promise(r => setTimeout(r, 3000));
+  say(msg, updateReady() ? 'A new version is ready. Tap Reload at the top.' : `You have the latest version (${APP_VERSION}).`, updateReady() ? '' : '');
+};
 
 /* ---------- Quick Edit ---------- */
 function editSummary() {
